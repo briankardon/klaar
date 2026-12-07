@@ -38,6 +38,10 @@ else:
     _secret_path.write_bytes(app.secret_key)
 
 app.permanent_session_lifetime = timedelta(days=90)
+# Explicit SameSite: endpoints parse JSON regardless of Content-Type, so a
+# cross-site <form enctype="text/plain"> POST would otherwise be a working
+# CSRF vector in any browser that still sends unlabelled cookies cross-site.
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 
 # ---------------------------------------------------------------------------
 # At-rest encryption of list / user data files
@@ -616,6 +620,31 @@ def _get_permission(data: dict, user: dict) -> str:
             p = s.get("permission", "view")
             return _PERM_MIGRATE.get(p, p)
     return "none"
+
+
+_SHARE_PERMISSIONS = {"view", "check", "edit"}
+
+
+def _clean_shared_with(raw) -> list[dict] | None:
+    """Validate a client-supplied shared_with list, returning a normalised
+    copy or None if it is malformed. Every list-enumerating endpoint walks
+    this structure for every list on disk, so one bad entry would otherwise
+    break those endpoints for all users."""
+    if not isinstance(raw, list):
+        return None
+    out = []
+    for s in raw:
+        if not isinstance(s, dict):
+            return None
+        uid = s.get("user_id")
+        perm = s.get("permission")
+        if not isinstance(uid, str) or not _valid_id(uid) or not isinstance(perm, str):
+            return None
+        perm = _PERM_MIGRATE.get(perm, perm)
+        if perm not in _SHARE_PERMISSIONS:
+            return None
+        out.append({"user_id": uid, "permission": perm})
+    return out
 
 
 def _can_write(data: dict, user: dict) -> bool:
@@ -1381,7 +1410,10 @@ def update_list(list_id: str):
     if "name" in body:
         data["name"] = str(body["name"]).strip()[:200] or data["name"]
     if "shared_with" in body and (data["owner"] == user["id"] or user.get("admin")):
-        data["shared_with"] = body["shared_with"]
+        cleaned = _clean_shared_with(body["shared_with"])
+        if cleaned is None:
+            return jsonify({"error": "invalid shared_with"}), 400
+        data["shared_with"] = cleaned
     if "views" in body:
         data["views"] = body["views"]
     if "active_view" in body:

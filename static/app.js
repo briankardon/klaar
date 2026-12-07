@@ -1,5 +1,5 @@
 /* Klaar – front-end logic */
-const KLAAR_VERSION = "0.20.0";
+const KLAAR_VERSION = "0.20.1";
 console.log(`Klaar v${KLAAR_VERSION}`);
 
 // On-screen debug log (mobile only — long-press title to toggle)
@@ -4084,8 +4084,14 @@ async function showSharingModal(listId) {
       for (const s of sharing.shared_with) {
         const row = document.createElement("div");
         row.className = "sharing-row";
-        row.innerHTML = `<span class="sharing-name">${s.display_name} (${s.username})</span>
-          <span style="font-size:0.75rem; color:var(--text-muted)">${s.permission}</span>`;
+        // textContent, not innerHTML: names and permission are user-supplied.
+        const nameEl = document.createElement("span");
+        nameEl.className = "sharing-name";
+        nameEl.textContent = `${s.display_name} (${s.username})`;
+        const permEl = document.createElement("span");
+        permEl.style.cssText = "font-size:0.75rem; color:var(--text-muted)";
+        permEl.textContent = s.permission;
+        row.append(nameEl, permEl);
         listEl.appendChild(row);
       }
     }

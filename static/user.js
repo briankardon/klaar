@@ -187,13 +187,20 @@ async function browseBackup(date) {
     info.appendChild(name);
     const meta = document.createElement("div");
     meta.style.cssText = "font-size:0.78rem; color:var(--text-muted);";
-    const ownerSpan = l.is_mine
-      ? ""
-      : `Owner: <strong>${l.owner_name}</strong> &middot; `;
-    const exists = l.still_exists
-      ? `<span style='color:var(--accent-green);'>✓ still in ${l.is_mine ? "your" : "their"} lists</span>`
-      : `<span style='color:var(--accent-red);'>✗ not in current lists</span>`;
-    meta.innerHTML = `${ownerSpan}${l.item_count} item${l.item_count===1?"":"s"}, ${l.tag_count} tag${l.tag_count===1?"":"s"} &middot; ${exists}`;
+    // Built with DOM nodes, not innerHTML: owner_name is another user's
+    // display name and must not be interpreted as markup.
+    if (!l.is_mine) {
+      const ownerEl = document.createElement("strong");
+      ownerEl.textContent = l.owner_name;
+      meta.append("Owner: ", ownerEl, " · ");
+    }
+    const existsEl = document.createElement("span");
+    existsEl.style.color = l.still_exists ? "var(--accent-green)" : "var(--accent-red)";
+    existsEl.textContent = l.still_exists
+      ? `✓ still in ${l.is_mine ? "your" : "their"} lists`
+      : "✗ not in current lists";
+    const nItems = Number(l.item_count) || 0, nTags = Number(l.tag_count) || 0;
+    meta.append(`${nItems} item${nItems === 1 ? "" : "s"}, ${nTags} tag${nTags === 1 ? "" : "s"} · `, existsEl);
     info.appendChild(meta);
     row.appendChild(info);
     if (l.can_restore) {
