@@ -5,6 +5,7 @@ import copy
 import hashlib
 import hmac
 import json
+import mimetypes
 import os
 import re
 import secrets
@@ -23,6 +24,11 @@ from pathlib import Path
 from flask import Flask, abort, g, jsonify, request, send_from_directory, session
 from flask.sessions import SecureCookieSessionInterface
 from werkzeug.security import generate_password_hash, check_password_hash
+
+# ES modules are only executed if served with a JavaScript MIME type, and the
+# guess for ".js" comes from the host OS (the Windows registry can say
+# text/plain). Pin it.
+mimetypes.add_type("text/javascript", ".js")
 
 app = Flask(__name__, static_folder="static")
 

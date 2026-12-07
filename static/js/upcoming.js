@@ -1,3 +1,8 @@
+import { collapsedIds, selectedIds, state } from "./state.js";
+import { api, friendlyDate } from "./core.js";
+import { selectList } from "./lists.js";
+import { buildTagBubbleElement, renderItems, scrollToItem } from "./items.js";
+
 // -------------------------------------------------------------------
 // Upcoming dated items (cross-list) modal
 // -------------------------------------------------------------------
@@ -150,26 +155,26 @@ function buildUpcomingItemRow(entry, listMeta) {
   return row;
 }
 
-async function openItemDeepLink(listId, itemId) {
-  if (currentListId !== listId) {
+export async function openItemDeepLink(listId, itemId) {
+  if (state.currentListId !== listId) {
     await selectList(listId);
   }
   // List-only deep link (e.g. #list=<id> from the user page): open the list
   // and stop. No item to find/scroll/select.
   if (!itemId) return true;
-  const idx = currentItems.findIndex((it) => it.id === itemId);
+  const idx = state.currentItems.findIndex((it) => it.id === itemId);
   if (idx === -1) return false;
   // Expand any collapsed ancestors so the item is reachable.
-  let d = currentItems[idx].depth;
+  let d = state.currentItems[idx].depth;
   for (let j = idx - 1; j >= 0 && d > 0; j--) {
-    if (currentItems[j].depth < d) {
-      collapsedIds.delete(currentItems[j].id);
-      d = currentItems[j].depth;
+    if (state.currentItems[j].depth < d) {
+      collapsedIds.delete(state.currentItems[j].id);
+      d = state.currentItems[j].depth;
     }
   }
   selectedIds.clear();
   selectedIds.add(itemId);
-  lastSelectedId = itemId;
+  state.lastSelectedId = itemId;
   renderItems();
   scrollToItem(itemId);
   return true;
@@ -180,16 +185,20 @@ async function jumpToItemFromUpcoming(listId, itemId) {
   await openItemDeepLink(listId, itemId);
 }
 
-document.getElementById("btn-upcoming").addEventListener("click", openUpcomingModal);
-document.getElementById("upcoming-close").addEventListener("click", closeUpcomingModal);
-document.getElementById("upcoming-refresh").addEventListener("click", fetchAndRenderUpcoming);
-upcomingFutureSelect.addEventListener("change", fetchAndRenderUpcoming);
-upcomingModal.addEventListener("click", (e) => {
-  if (e.target === upcomingModal) closeUpcomingModal();
-});
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !upcomingModal.classList.contains("hidden")) {
-    closeUpcomingModal();
-  }
-});
-
+// Startup wiring. Called once from main.js after every module has loaded, in
+// the order main.js lists the modules. Top-level code in this file only
+// declares things; anything that has to *run* at startup belongs in here.
+export function init() {
+  document.getElementById("btn-upcoming").addEventListener("click", openUpcomingModal);
+  document.getElementById("upcoming-close").addEventListener("click", closeUpcomingModal);
+  document.getElementById("upcoming-refresh").addEventListener("click", fetchAndRenderUpcoming);
+  upcomingFutureSelect.addEventListener("change", fetchAndRenderUpcoming);
+  upcomingModal.addEventListener("click", (e) => {
+    if (e.target === upcomingModal) closeUpcomingModal();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !upcomingModal.classList.contains("hidden")) {
+      closeUpcomingModal();
+    }
+  });
+}

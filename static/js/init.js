@@ -1,21 +1,12 @@
+import { loadLists } from "./lists.js";
+import { loadCurrentUser } from "./shell.js";
+import { openItemDeepLink } from "./upcoming.js";
+
 // -------------------------------------------------------------------
 // Init
 // -------------------------------------------------------------------
 
 const _h1 = document.querySelector("header h1");
-_h1.textContent = "Klaar";
-// Debug panel toggle: long-press on mobile, double-click on desktop
-if (_isMobile && _dbgEl) {
-  let _dbgTimer = null;
-  _h1.addEventListener("touchstart", () => {
-    _dbgTimer = setTimeout(() => {
-      _dbgEl.style.display = _dbgEl.style.display === "none" ? "block" : "none";
-      _dbgTimer = null;
-    }, 500);
-  }, { passive: true });
-  _h1.addEventListener("touchend", () => { if (_dbgTimer) { clearTimeout(_dbgTimer); _dbgTimer = null; } });
-  _h1.addEventListener("touchmove", () => { if (_dbgTimer) { clearTimeout(_dbgTimer); _dbgTimer = null; } });
-}
 
 // Deep link: URLs like /#list=<list_id>&item=<item_id> (emitted in ICS feeds)
 // open the referenced item after login completes. Also fired on hashchange
@@ -36,6 +27,14 @@ async function maybeHandleDeepLink() {
   if (!dl) return;
   await openItemDeepLink(dl.listId, dl.itemId);
 }
-window.addEventListener("hashchange", maybeHandleDeepLink);
 
-loadCurrentUser().then(() => loadLists()).then(maybeHandleDeepLink);
+// Startup wiring. Called once from main.js after every module has loaded, in
+// the order main.js lists the modules. Top-level code in this file only
+// declares things; anything that has to *run* at startup belongs in here.
+export function init() {
+  _h1.textContent = "Klaar";
+
+  window.addEventListener("hashchange", maybeHandleDeepLink);
+
+  loadCurrentUser().then(() => loadLists()).then(maybeHandleDeepLink);
+}

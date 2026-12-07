@@ -1,76 +1,35 @@
-/* Klaar – front-end logic */
-const KLAAR_VERSION = "0.22.1";
-console.log(`Klaar v${KLAAR_VERSION}`);
+import { selectedIds, state } from "./state.js";
+import { onMutationFailed, settleMutation } from "./mutations.js";
 
-// On-screen debug log (mobile only — long-press title to toggle)
-const _dbgEl = document.getElementById("debug-log");
-const _isMobile = window.matchMedia("(max-width: 768px)").matches;
-document.getElementById("debug-copy")?.addEventListener("click", () => {
-  const lines = _dbgEl.querySelectorAll("div");
-  const text = Array.from(lines).map(l => l.textContent).join("\n");
-  navigator.clipboard.writeText(text).then(() => {
-    document.getElementById("debug-copy").textContent = "Copied!";
-    setTimeout(() => { document.getElementById("debug-copy").textContent = "Copy"; }, 1500);
-  });
-});
-function dbg(msg) {
-  console.log(msg);
-  if (!_isMobile || !_dbgEl) return;
-  const line = document.createElement("div");
-  line.textContent = `${new Date().toLocaleTimeString()} ${msg}`;
-  _dbgEl.appendChild(line);
-  _dbgEl.scrollTop = _dbgEl.scrollHeight;
-}
+// -------------------------------------------------------------------
+// Core: version, DOM references and small helpers used everywhere
+// -------------------------------------------------------------------
 
-// Global error logging (mainly for mobile where console isn't visible)
-window.addEventListener("error", (e) => {
-  const where = e.filename ? `${e.filename.split("/").pop()}:${e.lineno}:${e.colno}` : "?";
-  dbg(`ERROR: ${e.message} (${where})`);
-});
-window.addEventListener("unhandledrejection", (e) => {
-  dbg(`UNHANDLED REJECTION: ${e.reason?.message || e.reason}`);
-});
+const KLAAR_VERSION = "0.23.0";
+
+// Whether the page loaded in the mobile layout. Fixed for the life of the
+// page; use mobileQuery.matches where a live answer is needed.
+export const _isMobile = window.matchMedia("(max-width: 768px)").matches;
 
 const API = "/api";
 
 // DOM refs
-const listIndex = document.getElementById("list-index");
-const listView = document.getElementById("list-view");
-const emptyState = document.getElementById("empty-state");
-const listTitle = document.getElementById("list-title");
-const itemsEl = document.getElementById("items");
-const btnNewList = document.getElementById("btn-new-list");
-const collapseBar = document.getElementById("collapse-bar");
-const foldGutter = document.getElementById("fold-gutter");
-const tagPane = document.getElementById("tag-pane");
+export const listIndex = document.getElementById("list-index");
+export const listView = document.getElementById("list-view");
+export const emptyState = document.getElementById("empty-state");
+export const listTitle = document.getElementById("list-title");
+export const itemsEl = document.getElementById("items");
+export const btnNewList = document.getElementById("btn-new-list");
+export const collapseBar = document.getElementById("collapse-bar");
+export const foldGutter = document.getElementById("fold-gutter");
+export const tagPane = document.getElementById("tag-pane");
 const paneDivider = document.getElementById("pane-divider");
-const tagListEl = document.getElementById("tag-list");
-const btnNewTag = document.getElementById("btn-new-tag");
-const searchInput = document.getElementById("search-input");
-const filterBar = document.getElementById("filter-bar");
+export const tagListEl = document.getElementById("tag-list");
+export const btnNewTag = document.getElementById("btn-new-tag");
+export const searchInput = document.getElementById("search-input");
+export const filterBar = document.getElementById("filter-bar");
 
-const mobileQuery = window.matchMedia("(max-width: 768px)");
-let currentListId = null;
-let currentItems = [];          // latest items from server
-let currentTags = [];           // tag definitions for current list
-const collapsedIds = new Set();  // client-side collapse state
-const selectedIds = new Set();   // client-side selection state
-let lastSelectedId = null;       // anchor for shift-click range selection
-const hiddenTagIds = new Set();  // client-side tag visibility state
-const textFilters = [];          // [{pattern: string, regex: RegExp}]
-const tagFilters = [];           // [{tagId, condition}] — multiple per tag allowed
-let currentSort = null;          // {tagId, direction} | {type:"date"|"done", direction} | null
-let _stashedSort = null;         // sort saved when date filter is toggled on; restored on toggle off
-// Completion filter is two independent toggles. An item passes if it's active
-// and showActive, or done and showDone. The UI never lets both go false (it
-// flips the other on), so "nothing shows" is unreachable through clicks.
-let showActive = true;
-let showDone = true;
-let dateFilterActive = false;    // when true, only items with any date-valued tag match
-let currentViews = [];           // [{id, name, ...state}]
-let activeViewId = null;         // currently applied view
-let _autoEditId = null;          // item ID to auto-open mobile editor on next render
-let _keyboardHolder = null;      // temp offscreen input to keep iOS keyboard alive across await
+export const mobileQuery = window.matchMedia("(max-width: 768px)");
 
 // -------------------------------------------------------------------
 // Pane divider (resizable tag pane, desktop only)
@@ -79,37 +38,7 @@ let _keyboardHolder = null;      // temp offscreen input to keep iOS keyboard al
 const TAG_PANE_MIN = 120;
 const TAG_PANE_MAX = 500;
 
-(function initPaneDivider() {
-  const savedWidth = localStorage.getItem("klaar-tagpane-width");
-  if (savedWidth) tagPane.style.width = savedWidth + "px";
-
-  let dragging = false;
-
-  paneDivider.addEventListener("mousedown", (e) => {
-    e.preventDefault();
-    dragging = true;
-    paneDivider.classList.add("dragging");
-    document.body.style.cursor = "col-resize";
-    document.body.style.userSelect = "none";
-  });
-
-  document.addEventListener("mousemove", (e) => {
-    if (!dragging) return;
-    const newWidth = Math.max(TAG_PANE_MIN, Math.min(TAG_PANE_MAX, document.documentElement.clientWidth - e.clientX));
-    tagPane.style.width = newWidth + "px";
-  });
-
-  document.addEventListener("mouseup", () => {
-    if (!dragging) return;
-    dragging = false;
-    paneDivider.classList.remove("dragging");
-    document.body.style.cursor = "";
-    document.body.style.userSelect = "";
-    localStorage.setItem("klaar-tagpane-width", parseInt(tagPane.style.width));
-  });
-})();
-
-function showPaneDivider() {
+export function showPaneDivider() {
   if (!mobileQuery.matches) {
     paneDivider.style.display = "block";
     showTextRuler();
@@ -118,7 +47,7 @@ function showPaneDivider() {
   }
 }
 
-function hidePaneDivider() {
+export function hidePaneDivider() {
   paneDivider.style.display = "none";
   hideTextRuler();
 }
@@ -144,49 +73,6 @@ function clampTextWidth() {
   }
 }
 
-(function initTextRuler() {
-  const saved = localStorage.getItem("klaar-text-width");
-  if (saved) document.documentElement.style.setProperty("--item-text-width", saved + "px");
-
-  let dragging = false;
-  let containerLeft = 0;
-
-  textRulerMarker.addEventListener("mousedown", (e) => {
-    e.preventDefault();
-    dragging = true;
-    textRulerMarker.classList.add("dragging");
-    document.body.style.cursor = "col-resize";
-    document.body.style.userSelect = "none";
-    // Capture the ruler's left edge once at drag start
-    containerLeft = textRuler.getBoundingClientRect().left;
-  });
-
-  document.addEventListener("mousemove", (e) => {
-    if (!dragging) return;
-    // 16px fold-gutter + 0.3rem (~4.8px) item padding offset from ruler left
-    const rawWidth = e.clientX - containerLeft - 16 - 4.8;
-    const newWidth = Math.max(TEXT_WIDTH_MIN, Math.min(TEXT_WIDTH_MAX, rawWidth));
-    document.documentElement.style.setProperty("--item-text-width", newWidth + "px");
-    // Reading scrollWidth forces layout; if visible rows overflow, clamp.
-    const container = document.getElementById("items-container");
-    const overflow = container.scrollWidth - container.clientWidth;
-    if (overflow > 0) {
-      const clamped = Math.max(TEXT_WIDTH_MIN, newWidth - overflow);
-      document.documentElement.style.setProperty("--item-text-width", clamped + "px");
-    }
-  });
-
-  document.addEventListener("mouseup", () => {
-    if (!dragging) return;
-    dragging = false;
-    textRulerMarker.classList.remove("dragging");
-    document.body.style.cursor = "";
-    document.body.style.userSelect = "";
-    const current = getComputedStyle(document.documentElement).getPropertyValue("--item-text-width").trim();
-    localStorage.setItem("klaar-text-width", parseInt(current));
-  });
-})();
-
 function showTextRuler() {
   if (!mobileQuery.matches) textRuler.style.display = "block";
 }
@@ -196,17 +82,13 @@ function hideTextRuler() {
 }
 
 // -------------------------------------------------------------------
-// API helpers
-// -------------------------------------------------------------------
-
-// -------------------------------------------------------------------
 // Caret position helpers (for arrow-key navigation between items)
 // -------------------------------------------------------------------
 
 const _measureCanvas = document.createElement("canvas");
 function _measureCtx() { return _measureCanvas.getContext("2d"); }
 
-function getCaretPixelX(input) {
+export function getCaretPixelX(input) {
   const ctx = _measureCtx();
   ctx.font = getComputedStyle(input).font;
   const textWidth = ctx.measureText(input.value.substring(0, input.selectionStart)).width;
@@ -215,7 +97,7 @@ function getCaretPixelX(input) {
   return rect.left + padLeft + textWidth - input.scrollLeft;
 }
 
-function setCaretFromPixelX(input, targetX) {
+export function setCaretFromPixelX(input, targetX) {
   const ctx = _measureCtx();
   ctx.font = getComputedStyle(input).font;
   const rect = input.getBoundingClientRect();
@@ -236,26 +118,26 @@ function setCaretFromPixelX(input, targetX) {
 // Item tag helpers (tags are [{id, value}, ...])
 // -------------------------------------------------------------------
 
-function itemHasTag(item, tagId) {
+export function itemHasTag(item, tagId) {
   return item.tags.some((t) => t.id === tagId);
 }
 
-function itemTagValue(item, tagId) {
+export function itemTagValue(item, tagId) {
   const t = item.tags.find((t) => t.id === tagId);
   return t ? t.value : undefined;
 }
 
-function addTagToItem(item, tagId, value = null) {
+export function addTagToItem(item, tagId, value = null) {
   if (!itemHasTag(item, tagId)) {
     item.tags.push({ id: tagId, value });
   }
 }
 
-function removeTagFromItemData(item, tagId) {
+export function removeTagFromItemData(item, tagId) {
   item.tags = item.tags.filter((t) => t.id !== tagId);
 }
 
-function setTagValue(item, tagId, value) {
+export function setTagValue(item, tagId, value) {
   const t = item.tags.find((t) => t.id === tagId);
   if (t) t.value = value;
 }
@@ -268,7 +150,7 @@ function setTagValue(item, tagId, value) {
 //   "fillBlanks" → only set where the selected item has no existing value
 // Requires the editing item to be in the selection; otherwise editing a
 // stray bubble on an unselected item could silently mutate others.
-function spreadTagValueToSelection(editItemId, tagId, newVal, spreadMode) {
+export function spreadTagValueToSelection(editItemId, tagId, newVal, spreadMode) {
   if (!spreadMode || newVal == null || selectedIds.size <= 1 || !selectedIds.has(editItemId)) {
     return;
   }
@@ -276,14 +158,14 @@ function spreadTagValueToSelection(editItemId, tagId, newVal, spreadMode) {
   const updates = [];
   for (const selId of selectedIds) {
     if (selId === editItemId) continue;
-    const selItem = currentItems.find((it) => it.id === selId);
+    const selItem = state.currentItems.find((it) => it.id === selId);
     if (!selItem || !itemHasTag(selItem, tagId)) continue;
     if (fillBlanksOnly && itemTagValue(selItem, tagId) != null) continue;
     setTagValue(selItem, tagId, newVal);
     updates.push({ id: selId, tags: [...selItem.tags] });
   }
   if (updates.length > 0) {
-    api(`/lists/${currentListId}/items`, {
+    api(`/lists/${state.currentListId}/items`, {
       method: "PATCH",
       body: { updates },
     }).then(settleMutation, onMutationFailed);
@@ -291,7 +173,7 @@ function spreadTagValueToSelection(editItemId, tagId, newVal, spreadMode) {
 }
 
 // Format ISO date strings as friendly relative labels
-function friendlyDate(val) {
+export function friendlyDate(val) {
   if (!val || typeof val !== "string") return null;
   // Match ISO dates: 2026-04-10, 2026-04-10T14:30:00Z, etc.
   if (!/^\d{4}-\d{2}-\d{2}/.test(val)) return null;
@@ -334,7 +216,7 @@ function friendlyDate(val) {
   return label;
 }
 
-async function api(path, opts = {}) {
+export async function api(path, opts = {}) {
   const res = await fetch(API + path, {
     headers: { "Content-Type": "application/json" },
     ...opts,
@@ -350,3 +232,82 @@ async function api(path, opts = {}) {
   return res.json();
 }
 
+// Startup wiring. Called once from main.js after every module has loaded, in
+// the order main.js lists the modules. Top-level code in this file only
+// declares things; anything that has to *run* at startup belongs in here.
+export function init() {
+  console.log(`Klaar v${KLAAR_VERSION}`);
+
+  (function initPaneDivider() {
+    const savedWidth = localStorage.getItem("klaar-tagpane-width");
+    if (savedWidth) tagPane.style.width = savedWidth + "px";
+
+    let dragging = false;
+
+    paneDivider.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      dragging = true;
+      paneDivider.classList.add("dragging");
+      document.body.style.cursor = "col-resize";
+      document.body.style.userSelect = "none";
+    });
+
+    document.addEventListener("mousemove", (e) => {
+      if (!dragging) return;
+      const newWidth = Math.max(TAG_PANE_MIN, Math.min(TAG_PANE_MAX, document.documentElement.clientWidth - e.clientX));
+      tagPane.style.width = newWidth + "px";
+    });
+
+    document.addEventListener("mouseup", () => {
+      if (!dragging) return;
+      dragging = false;
+      paneDivider.classList.remove("dragging");
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      localStorage.setItem("klaar-tagpane-width", parseInt(tagPane.style.width));
+    });
+  })();
+
+  (function initTextRuler() {
+    const saved = localStorage.getItem("klaar-text-width");
+    if (saved) document.documentElement.style.setProperty("--item-text-width", saved + "px");
+
+    let dragging = false;
+    let containerLeft = 0;
+
+    textRulerMarker.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      dragging = true;
+      textRulerMarker.classList.add("dragging");
+      document.body.style.cursor = "col-resize";
+      document.body.style.userSelect = "none";
+      // Capture the ruler's left edge once at drag start
+      containerLeft = textRuler.getBoundingClientRect().left;
+    });
+
+    document.addEventListener("mousemove", (e) => {
+      if (!dragging) return;
+      // 16px fold-gutter + 0.3rem (~4.8px) item padding offset from ruler left
+      const rawWidth = e.clientX - containerLeft - 16 - 4.8;
+      const newWidth = Math.max(TEXT_WIDTH_MIN, Math.min(TEXT_WIDTH_MAX, rawWidth));
+      document.documentElement.style.setProperty("--item-text-width", newWidth + "px");
+      // Reading scrollWidth forces layout; if visible rows overflow, clamp.
+      const container = document.getElementById("items-container");
+      const overflow = container.scrollWidth - container.clientWidth;
+      if (overflow > 0) {
+        const clamped = Math.max(TEXT_WIDTH_MIN, newWidth - overflow);
+        document.documentElement.style.setProperty("--item-text-width", clamped + "px");
+      }
+    });
+
+    document.addEventListener("mouseup", () => {
+      if (!dragging) return;
+      dragging = false;
+      textRulerMarker.classList.remove("dragging");
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      const current = getComputedStyle(document.documentElement).getPropertyValue("--item-text-width").trim();
+      localStorage.setItem("klaar-text-width", parseInt(current));
+    });
+  })();
+}

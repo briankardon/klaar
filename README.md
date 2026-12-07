@@ -20,16 +20,31 @@ lose concurrent edits. Requests within the one process are serialised.
 
 ## Frontend layout
 
-The main page's script lives in `static/js/`, as classic `<script>` files
-loaded in the order below (set in `static/index.html`). They share one global
-scope — a top-level `let`/`const`/`function` in any file is visible in all of
-them — so there are no imports. The one rule: code that runs *at load time*
-(outside any function) can only call functions defined in its own file or an
-earlier one.
+The main page's script is a set of ES modules in `static/js/`. `index.html`
+loads one of them, `main.js`, which imports the rest.
+
+- **Imports and exports.** A name is visible outside its file only if it is
+  `export`ed, and a file can only use another file's names by `import`ing
+  them. Anything not exported is private to its module.
+- **Shared state.** Mutable data that more than one module touches lives in
+  `state.js`: variables that get reassigned are properties of the `state`
+  object (`state.currentItems = ...`), because an imported binding cannot be
+  reassigned from outside its module. A variable only one module uses stays in
+  that module.
+- **Startup.** The modules import each other in cycles, so the order the
+  browser evaluates them in is not dependable. A module's top level therefore
+  only *declares* things (functions, constants, DOM lookups); anything that
+  must *run* at startup — mostly `addEventListener` wiring — goes in the
+  module's exported `init()`. `main.js` calls every `init()` in a fixed order.
+- **Console debugging.** `main.js` puts the modules on `window.klaar`, e.g.
+  `klaar.state.currentItems` or `klaar.items.renderItems()`. That is for the
+  browser console only; application code uses imports.
 
 | File | Contents |
 | --- | --- |
-| `core.js` | Version, mobile debug console, DOM refs, shared state, pane divider, text-width ruler, `api()`, caret and item-tag helpers |
+| `main.js` | Entry point: imports every module, runs their `init()`s in order |
+| `state.js` | Shared mutable state |
+| `core.js` | Version, DOM refs, pane divider, text-width ruler, `api()`, caret and item-tag helpers |
 | `lists.js` | Sidebar list index, list selection/rename/delete, import and export |
 | `selection.js` | Collapse/expand and item selection |
 | `items.js` | Visible-row computation and the virtualised item renderer |
@@ -45,9 +60,13 @@ earlier one.
 | `mobile.js` | Touch handling, reorder mode, per-item popover, add mode |
 | `shell.js` | Logout, mobile panel toggles, background polling |
 | `upcoming.js` | Cross-list "Upcoming" modal |
-| `init.js` | Startup |
+| `init.js` | Deep links and the first data load |
 
-The version number is `KLAAR_VERSION` at the top of `core.js`.
+`static/debug-console.js` (the on-screen log for phones) is deliberately *not*
+a module: it is a plain script loaded before `main.js`, so that it can still
+report the error when a module fails to load or throws during startup.
+
+The version number is `KLAAR_VERSION` near the top of `core.js`.
 
 ## Tests
 

@@ -1,23 +1,21 @@
+import { selectedIds, state } from "./state.js";
+import { api, itemsEl, mobileQuery } from "./core.js";
+import { extendSelectionToItem, getChildRange } from "./selection.js";
+import { MAX_DEPTH, renderItems } from "./items.js";
+import {
+  addItemAfter, addItemBefore, deleteItem, newItemSlotBelow, onMutationFailed, settleMutation,
+} from "./mutations.js";
+import { hideContextMenu, showContextMenu } from "./context-menu.js";
+
 // -------------------------------------------------------------------
 // Touch support (long-press context menu)
 // -------------------------------------------------------------------
 
-const itemsContainer = document.getElementById("items-container");
+export const itemsContainer = document.getElementById("items-container");
 
 let longPressActive = false;  // true while a long-press timer is running
 
-// Suppress native context menu and text selection on mobile
-if (mobileQuery.matches) {
-  window.oncontextmenu = (e) => { e.preventDefault(); return false; };
-}
-mobileQuery.addEventListener("change", (e) => {
-  window.oncontextmenu = e.matches ? (ev) => { ev.preventDefault(); return false; } : null;
-});
-document.addEventListener("selectstart", (e) => {
-  if (longPressActive && mobileQuery.matches) e.preventDefault();
-});
-
-function setupItemTouch(li, itemId) {
+export function setupItemTouch(li, itemId) {
   let longPressTimer = null;
   let startX = 0, startY = 0;
   let swipeEngaged = false;
@@ -73,7 +71,7 @@ function setupItemTouch(li, itemId) {
     const t = e.changedTouches[0];
     const dx = t.clientX - startX;
     swipeEngaged = false;
-    _suppressNextClick = true;
+    state._suppressNextClick = true;
     if (Math.abs(dx) >= 40) {
       const delta = dx > 0 ? 1 : -1;
       applyIndentToSelection(delta, itemId);
@@ -81,14 +79,12 @@ function setupItemTouch(li, itemId) {
   });
 }
 
-let _suppressNextClick = false;
-
 function applyIndentToSelection(delta, anchorId) {
   // Indent/outdent every item in the current selection (falls back to anchor)
   const ids = selectedIds.size > 0 ? [...selectedIds] : [anchorId];
   const updates = [];
   for (const id of ids) {
-    const it = currentItems.find((x) => x.id === id);
+    const it = state.currentItems.find((x) => x.id === id);
     if (!it) continue;
     const newDepth = Math.max(0, Math.min(MAX_DEPTH, it.depth + delta));
     if (newDepth !== it.depth) {
@@ -98,7 +94,7 @@ function applyIndentToSelection(delta, anchorId) {
   }
   if (updates.length === 0) return;
   renderItems();
-  api(`/lists/${currentListId}/items`, {
+  api(`/lists/${state.currentListId}/items`, {
     method: "PATCH",
     body: { updates },
   }).then(settleMutation, onMutationFailed);
@@ -110,25 +106,23 @@ function applyIndentToSelection(delta, anchorId) {
 
 const reorderBanner = document.getElementById("reorder-banner");
 const reorderLabel = document.getElementById("reorder-label");
-let reorderItemId = null;   // the item being moved
-let reorderBlockIds = null; // Set of ids (item + children if hierarchy)
 
 function enterReorderMode(itemId, hierarchy) {
-  const item = currentItems.find((it) => it.id === itemId);
+  const item = state.currentItems.find((it) => it.id === itemId);
   if (!item) return;
 
-  reorderItemId = itemId;
-  const dataIdx = currentItems.indexOf(item);
+  state.reorderItemId = itemId;
+  const dataIdx = state.currentItems.indexOf(item);
 
   if (hierarchy) {
     const [start, end] = getChildRange(dataIdx);
-    reorderBlockIds = new Set(currentItems.slice(dataIdx, end).map((it) => it.id));
+    state.reorderBlockIds = new Set(state.currentItems.slice(dataIdx, end).map((it) => it.id));
   } else {
-    reorderBlockIds = new Set([itemId]);
+    state.reorderBlockIds = new Set([itemId]);
   }
 
   const label = item.text || "(untitled)";
-  const count = reorderBlockIds.size;
+  const count = state.reorderBlockIds.size;
   reorderLabel.textContent = count > 1
     ? `Moving: ${label} (+${count - 1})`
     : `Moving: ${label}`;
@@ -137,76 +131,39 @@ function enterReorderMode(itemId, hierarchy) {
   renderItems();  // re-render with drop zones
 }
 
-function commitReorderAt(destIdx) {
-  if (!reorderItemId) return;
+export function commitReorderAt(destIdx) {
+  if (!state.reorderItemId) return;
 
   // Remove the block from current position
-  const block = currentItems.filter((it) => reorderBlockIds.has(it.id));
-  currentItems = currentItems.filter((it) => !reorderBlockIds.has(it.id));
+  const block = state.currentItems.filter((it) => state.reorderBlockIds.has(it.id));
+  state.currentItems = state.currentItems.filter((it) => !state.reorderBlockIds.has(it.id));
 
   // Insert at destination (adjust index for removal shift)
-  const insertAt = Math.min(destIdx, currentItems.length);
-  currentItems.splice(insertAt, 0, ...block);
+  const insertAt = Math.min(destIdx, state.currentItems.length);
+  state.currentItems.splice(insertAt, 0, ...block);
 
   exitReorderMode();
   renderItems();
 
   // Send reorder to server
-  api(`/lists/${currentListId}/items/reorder`, {
+  api(`/lists/${state.currentListId}/items/reorder`, {
     method: "POST",
-    body: { order: currentItems.map((it) => it.id) },
+    body: { order: state.currentItems.map((it) => it.id) },
   }).then(settleMutation, onMutationFailed);
 }
 
 function exitReorderMode() {
-  if (reorderBlockIds) {
-    for (const id of reorderBlockIds) {
+  if (state.reorderBlockIds) {
+    for (const id of state.reorderBlockIds) {
       const el = itemsEl.querySelector(`.item[data-id="${id}"]`);
       if (el) el.classList.remove("drag-source");
     }
   }
-  reorderItemId = null;
-  reorderBlockIds = null;
+  state.reorderItemId = null;
+  state.reorderBlockIds = null;
   reorderBanner.classList.add("hidden");
   renderItems();  // re-render without drop zones
 }
-document.getElementById("reorder-cancel").addEventListener("click", exitReorderMode);
-
-// While in reorder mode, any tap that isn't on a drop zone cancels the
-// move. Capture phase so item text click handlers (which stopPropagation in
-// bubble) can't hide outside taps from us. Bubble is left intact so the
-// canceling tap can still do its normal thing (e.g. select the tapped item,
-// or — on a double tap — open the editor on the second click).
-document.addEventListener("click", (e) => {
-  if (!reorderItemId) return;
-  if (e.target.closest(".reorder-dropzone")) return;
-  exitReorderMode();
-}, true);
-document.getElementById("ctx-move").addEventListener("click", () => {
-  const itemId = ctxItemId;
-  hideContextMenu();
-  enterReorderMode(itemId, false);
-});
-document.getElementById("ctx-move-hierarchy").addEventListener("click", () => {
-  const itemId = ctxItemId;
-  hideContextMenu();
-  enterReorderMode(itemId, true);
-});
-document.getElementById("ctx-add-above").addEventListener("click", () => {
-  const itemId = ctxItemId;
-  const item = currentItems.find((it) => it.id === itemId);
-  hideContextMenu();
-  if (item) addItemBefore(itemId, item.depth);
-});
-document.getElementById("ctx-add-below").addEventListener("click", () => {
-  const itemId = ctxItemId;
-  const item = currentItems.find((it) => it.id === itemId);
-  hideContextMenu();
-  if (item) {
-    const { afterId, depth } = newItemSlotBelow(item);
-    addItemAfter(afterId, depth);
-  }
-});
 
 // -------------------------------------------------------------------
 // Mobile per-item action popover (hamburger ☰ on each row opens it)
@@ -215,10 +172,10 @@ document.getElementById("ctx-add-below").addEventListener("click", () => {
 let itemMenuFor = null;
 const itemMenuEl = document.getElementById("item-menu");
 
-function showItemMenu(itemId, anchorEl) {
+export function showItemMenu(itemId, anchorEl) {
   // No popover during reorder/add — those modes use full-row drop zones and
   // overlapping menus would conflict.
-  if (reorderItemId || addModeItemId) return;
+  if (state.reorderItemId || state.addModeItemId) return;
   itemMenuFor = itemId;
   // Render off-screen first so we can measure, then position.
   itemMenuEl.style.left = "-9999px";
@@ -243,48 +200,17 @@ function hideItemMenu() {
   itemMenuFor = null;
 }
 
-itemMenuEl.addEventListener("click", (e) => {
-  const btn = e.target.closest(".item-menu-btn");
-  if (!btn || !itemMenuFor) return;
-  e.stopPropagation();
-  const act = btn.dataset.act;
-  const id = itemMenuFor;
-  hideItemMenu();
-  if (act === "move") {
-    enterReorderMode(id, true);  // include hierarchy — matches desktop drag default
-  } else if (act === "delete") {
-    deleteItem(id);
-  } else if (act === "copy") {
-    const it = currentItems.find((x) => x.id === id);
-    if (it) navigator.clipboard?.writeText(it.text || "").catch(() => {});
-  } else if (act === "add") {
-    enterAddMode(id);
-  }
-});
-
-// Dismiss the popover on any outside tap. Register in the CAPTURE phase so
-// item text click handlers (which stopPropagation in the bubble phase) can't
-// hide outside taps from us. Anchor clicks set up the popover separately
-// (their target check below excludes them so we don't close-then-reopen).
-document.addEventListener("click", (e) => {
-  if (itemMenuEl.classList.contains("hidden")) return;
-  if (e.target.closest("#item-menu")) return;
-  if (e.target.closest(".item-menu-btn-anchor")) return;
-  hideItemMenu();
-}, true);
-
 // -------------------------------------------------------------------
 // Mobile add-mode: two glow drop-zones (above + below the chosen item)
 // -------------------------------------------------------------------
 
-let addModeItemId = null;
 function _addModeOutsideHandler(e) {
   if (e.target.closest(".add-dropzone")) return;
   exitAddMode();
 }
 
 function enterAddMode(itemId) {
-  addModeItemId = itemId;
+  state.addModeItemId = itemId;
   renderItems();
   // Defer the doc-level cancel handler so the click that opened add mode
   // doesn't immediately close it. Register in capture phase so item text
@@ -294,17 +220,17 @@ function enterAddMode(itemId) {
 }
 
 function exitAddMode() {
-  if (!addModeItemId) return;
-  addModeItemId = null;
+  if (!state.addModeItemId) return;
+  state.addModeItemId = null;
   document.removeEventListener("click", _addModeOutsideHandler, true);
   renderItems();
 }
 
-function renderAddDropZones() {
-  const id = addModeItemId;
-  const row = visibleList.findIndex((v) => v.item.id === id);
+export function renderAddDropZones() {
+  const id = state.addModeItemId;
+  const row = state.visibleList.findIndex((v) => v.item.id === id);
   if (row === -1) return;
-  const item = currentItems.find((it) => it.id === id);
+  const item = state.currentItems.find((it) => it.id === id);
   if (!item) return;
   const depth = item.depth;
   const mk = (topPx, action) => {
@@ -322,18 +248,101 @@ function renderAddDropZones() {
       // chain to keep the keyboard alive across the async add API call —
       // otherwise focusNewItem can't bring the keyboard back up.
       if (mobileQuery.matches) {
-        if (_keyboardHolder) _keyboardHolder.remove();
-        _keyboardHolder = document.createElement("input");
-        _keyboardHolder.style.cssText = "position:fixed;top:-9999px;opacity:0;font-size:16px;";
-        document.body.appendChild(_keyboardHolder);
-        _keyboardHolder.focus();
+        if (state._keyboardHolder) state._keyboardHolder.remove();
+        state._keyboardHolder = document.createElement("input");
+        state._keyboardHolder.style.cssText = "position:fixed;top:-9999px;opacity:0;font-size:16px;";
+        document.body.appendChild(state._keyboardHolder);
+        state._keyboardHolder.focus();
       }
       exitAddMode();
       action();
     });
     itemsEl.appendChild(dz);
   };
-  mk(row * ITEM_HEIGHT - 10, () => addItemBefore(id, depth));
-  mk((row + 1) * ITEM_HEIGHT - 10, () => addItemAfter(id, depth));
+  mk(row * state.ITEM_HEIGHT - 10, () => addItemBefore(id, depth));
+  mk((row + 1) * state.ITEM_HEIGHT - 10, () => addItemAfter(id, depth));
 }
 
+// Startup wiring. Called once from main.js after every module has loaded, in
+// the order main.js lists the modules. Top-level code in this file only
+// declares things; anything that has to *run* at startup belongs in here.
+export function init() {
+  // Suppress native context menu and text selection on mobile
+  if (mobileQuery.matches) {
+    window.oncontextmenu = (e) => { e.preventDefault(); return false; };
+  }
+  mobileQuery.addEventListener("change", (e) => {
+    window.oncontextmenu = e.matches ? (ev) => { ev.preventDefault(); return false; } : null;
+  });
+  document.addEventListener("selectstart", (e) => {
+    if (longPressActive && mobileQuery.matches) e.preventDefault();
+  });
+
+  document.getElementById("reorder-cancel").addEventListener("click", exitReorderMode);
+
+  // While in reorder mode, any tap that isn't on a drop zone cancels the
+  // move. Capture phase so item text click handlers (which stopPropagation in
+  // bubble) can't hide outside taps from us. Bubble is left intact so the
+  // canceling tap can still do its normal thing (e.g. select the tapped item,
+  // or — on a double tap — open the editor on the second click).
+  document.addEventListener("click", (e) => {
+    if (!state.reorderItemId) return;
+    if (e.target.closest(".reorder-dropzone")) return;
+    exitReorderMode();
+  }, true);
+  document.getElementById("ctx-move").addEventListener("click", () => {
+    const itemId = state.ctxItemId;
+    hideContextMenu();
+    enterReorderMode(itemId, false);
+  });
+  document.getElementById("ctx-move-hierarchy").addEventListener("click", () => {
+    const itemId = state.ctxItemId;
+    hideContextMenu();
+    enterReorderMode(itemId, true);
+  });
+  document.getElementById("ctx-add-above").addEventListener("click", () => {
+    const itemId = state.ctxItemId;
+    const item = state.currentItems.find((it) => it.id === itemId);
+    hideContextMenu();
+    if (item) addItemBefore(itemId, item.depth);
+  });
+  document.getElementById("ctx-add-below").addEventListener("click", () => {
+    const itemId = state.ctxItemId;
+    const item = state.currentItems.find((it) => it.id === itemId);
+    hideContextMenu();
+    if (item) {
+      const { afterId, depth } = newItemSlotBelow(item);
+      addItemAfter(afterId, depth);
+    }
+  });
+
+  itemMenuEl.addEventListener("click", (e) => {
+    const btn = e.target.closest(".item-menu-btn");
+    if (!btn || !itemMenuFor) return;
+    e.stopPropagation();
+    const act = btn.dataset.act;
+    const id = itemMenuFor;
+    hideItemMenu();
+    if (act === "move") {
+      enterReorderMode(id, true);  // include hierarchy — matches desktop drag default
+    } else if (act === "delete") {
+      deleteItem(id);
+    } else if (act === "copy") {
+      const it = state.currentItems.find((x) => x.id === id);
+      if (it) navigator.clipboard?.writeText(it.text || "").catch(() => {});
+    } else if (act === "add") {
+      enterAddMode(id);
+    }
+  });
+
+  // Dismiss the popover on any outside tap. Register in the CAPTURE phase so
+  // item text click handlers (which stopPropagation in the bubble phase) can't
+  // hide outside taps from us. Anchor clicks set up the popover separately
+  // (their target check below excludes them so we don't close-then-reopen).
+  document.addEventListener("click", (e) => {
+    if (itemMenuEl.classList.contains("hidden")) return;
+    if (e.target.closest("#item-menu")) return;
+    if (e.target.closest(".item-menu-btn-anchor")) return;
+    hideItemMenu();
+  }, true);
+}

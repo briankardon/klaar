@@ -1,14 +1,29 @@
+import {
+  collapsedIds, hiddenTagIds, selectedIds, state, tagFilters, textFilters,
+} from "./state.js";
+import {
+  api, btnNewList, emptyState, hidePaneDivider, listIndex, listTitle, listView, mobileQuery,
+  searchInput, showPaneDivider, tagPane,
+} from "./core.js";
+import { renderItems } from "./items.js";
+import { addItemAfter } from "./mutations.js";
+import { renderFilterBar } from "./filters.js";
+import { renderTagPane } from "./tags.js";
+import { applyViewState, renderViewPane, saveViewsToServer, viewListEl } from "./views.js";
+import { leaveList, showListContextMenu } from "./list-menu.js";
+import { closePanels, startPolling } from "./shell.js";
+
 // -------------------------------------------------------------------
 // Lists
 // -------------------------------------------------------------------
 
-async function loadLists() {
+export async function loadLists() {
   const lists = await api("/lists");
   listIndex.innerHTML = "";
   for (const l of lists) {
     const li = document.createElement("li");
     li.dataset.id = l.id;
-    if (l.id === currentListId) li.classList.add("active");
+    if (l.id === state.currentListId) li.classList.add("active");
 
     const nameSpan = document.createElement("span");
     nameSpan.className = "list-name";
@@ -17,7 +32,7 @@ async function loadLists() {
     const delBtn = document.createElement("button");
     delBtn.className = "list-delete-btn";
     delBtn.textContent = "\u00d7";
-    const isShared = l.owner && l.owner !== currentUserId;
+    const isShared = l.owner && l.owner !== state.currentUserId;
     delBtn.title = isShared ? "Leave list" : "Delete list";
     delBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -28,7 +43,7 @@ async function loadLists() {
       }
     });
 
-    if (l.owner && l.owner !== currentUserId) {
+    if (l.owner && l.owner !== state.currentUserId) {
       const shared = document.createElement("span");
       shared.className = "list-shared-icon";
       shared.textContent = "\u{1F465}";
@@ -67,7 +82,7 @@ async function loadLists() {
   }
 }
 
-function startListRename(li, listId, currentName) {
+export function startListRename(li, listId, currentName) {
   li.innerHTML = "";
   const inp = document.createElement("input");
   inp.type = "text";
@@ -80,7 +95,7 @@ function startListRename(li, listId, currentName) {
     const name = inp.value.trim();
     if (name && name !== currentName) {
       api(`/lists/${listId}`, { method: "PATCH", body: { name } }).then(() => loadLists());
-      if (listId === currentListId) listTitle.textContent = name;
+      if (listId === state.currentListId) listTitle.textContent = name;
     } else {
       loadLists();
     }
@@ -94,11 +109,11 @@ function startListRename(li, listId, currentName) {
   inp.addEventListener("click", (e) => e.stopPropagation());
 }
 
-async function deleteListById(listId, name) {
+export async function deleteListById(listId, name) {
   if (!confirm(`Delete "${name}"?`)) return;
   await api(`/lists/${listId}`, { method: "DELETE" });
-  if (listId === currentListId) {
-    currentListId = null;
+  if (listId === state.currentListId) {
+    state.currentListId = null;
     listView.classList.add("hidden");
     tagPane.classList.add("hidden");
     hidePaneDivider();
@@ -165,8 +180,7 @@ function onListMouseDown(e, dragLi) {
 // View panel drag-and-drop reordering. Mirrors onListMouseDown. Sets
 // _viewDragged so the click that follows a reorder doesn't also apply the
 // view (which would clobber the user's current filters).
-let _viewDragged = false;
-function onViewMouseDown(e, dragLi) {
+export function onViewMouseDown(e, dragLi) {
   if (e.button !== 0 || mobileQuery.matches) return;
   if (e.target.closest("button") || e.target.tagName === "INPUT") return;
   const startY = e.clientY;
@@ -214,11 +228,11 @@ function onViewMouseDown(e, dragLi) {
       // Reorder currentViews to match the new DOM order, then persist.
       const order = Array.from(viewListEl.children).map((li) => li.dataset.id);
       const orderMap = new Map(order.map((id, i) => [id, i]));
-      currentViews.sort((a, b) => orderMap.get(a.id) - orderMap.get(b.id));
+      state.currentViews.sort((a, b) => orderMap.get(a.id) - orderMap.get(b.id));
       saveViewsToServer();
       // Suppress the click that fires right after this mouseup.
-      _viewDragged = true;
-      setTimeout(() => { _viewDragged = false; }, 0);
+      state._viewDragged = true;
+      setTimeout(() => { state._viewDragged = false; }, 0);
     }
   }
 
@@ -226,13 +240,13 @@ function onViewMouseDown(e, dragLi) {
   document.addEventListener("mouseup", onUp);
 }
 
-async function selectList(id) {
+export async function selectList(id) {
   if (mobileQuery.matches) closePanels();
-  currentListId = id;
+  state.currentListId = id;
   collapsedIds.clear();
   const data = await api(`/lists/${id}`);
   if (!data || data.error) {
-    currentListId = null;
+    state.currentListId = null;
     listView.classList.add("hidden");
     tagPane.classList.add("hidden");
     hidePaneDivider();
@@ -240,30 +254,30 @@ async function selectList(id) {
     await loadLists();
     return;
   }
-  currentItems = data.items;
-  currentTags = data.tags || [];
-  currentViews = data.views || [];
-  knownVersion = data.version ?? null;
-  activeViewId = null;
+  state.currentItems = data.items;
+  state.currentTags = data.tags || [];
+  state.currentViews = data.views || [];
+  state.knownVersion = data.version ?? null;
+  state.activeViewId = null;
   // Clear all filters and view state from previous list
   textFilters.length = 0;
   tagFilters.length = 0;
-  currentSort = null;
-  _stashedSort = null;
-  showActive = true;
-  showDone = true;
-  dateFilterActive = false;
+  state.currentSort = null;
+  state._stashedSort = null;
+  state.showActive = true;
+  state.showDone = true;
+  state.dateFilterActive = false;
   document.getElementById("btn-date-filter")?.classList.remove("active");
   selectedIds.clear();
-  lastSelectedId = null;
+  state.lastSelectedId = null;
   hiddenTagIds.clear();
   searchInput.value = "";
   // Restore last-used view if one was saved
   const savedViewId = data.active_view;
   if (savedViewId) {
-    const savedView = currentViews.find((v) => v.id === savedViewId);
+    const savedView = state.currentViews.find((v) => v.id === savedViewId);
     if (savedView) {
-      activeViewId = savedViewId;
+      state.activeViewId = savedViewId;
       applyViewState(savedView);
     }
   }
@@ -279,68 +293,23 @@ async function selectList(id) {
   listIndex.querySelectorAll("li").forEach((li) => {
     li.classList.toggle("active", li.dataset.id === id);
   });
-  if (currentItems.length === 0) {
+  if (state.currentItems.length === 0) {
     addItemAfter(null, 0);
   }
   startPolling();
 }
 
-async function refreshItems() {
-  const data = await api(`/lists/${currentListId}`);
+export async function refreshItems() {
+  const data = await api(`/lists/${state.currentListId}`);
   if (!data || data.error) return;
-  currentItems = data.items;
-  currentTags = data.tags || [];
-  currentViews = data.views || [];
-  knownVersion = data.version ?? null;
+  state.currentItems = data.items;
+  state.currentTags = data.tags || [];
+  state.currentViews = data.views || [];
+  state.knownVersion = data.version ?? null;
   renderItems();
   renderTagPane();
   renderViewPane();
 }
-
-btnNewList.addEventListener("click", () => {
-  const li = document.createElement("li");
-  li.className = "new-list-entry";
-  const inp = document.createElement("input");
-  inp.type = "text";
-  inp.className = "list-rename-input";
-  inp.placeholder = "New list name\u2026";
-  li.appendChild(inp);
-  listIndex.insertBefore(li, listIndex.firstChild);
-  inp.focus();
-  let committed = false;
-  function commit() {
-    if (committed) return;
-    committed = true;
-    const name = inp.value.trim();
-    if (name) {
-      api("/lists", { method: "POST", body: { name } }).then((data) => {
-        loadLists();
-        selectList(data.id);
-      });
-    } else {
-      li.remove();
-    }
-  }
-  inp.addEventListener("blur", commit);
-  inp.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") { e.preventDefault(); inp.blur(); }
-    if (e.key === "Escape") { inp.value = ""; inp.blur(); }
-    e.stopPropagation();
-  });
-});
-
-listTitle.addEventListener("blur", async () => {
-  if (!currentListId) return;
-  const name = listTitle.textContent.trim();
-  if (name) {
-    await api(`/lists/${currentListId}`, { method: "PATCH", body: { name } });
-    await loadLists();
-  }
-});
-
-listTitle.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") { e.preventDefault(); listTitle.blur(); }
-});
 
 // -------------------------------------------------------------------
 // Import
@@ -431,16 +400,16 @@ async function doImport(targetListId, parsedItems) {
 // -------------------------------------------------------------------
 
 function exportListAsMarkdown() {
-  if (!currentListId || currentItems.length === 0) return;
+  if (!state.currentListId || state.currentItems.length === 0) return;
   const lines = [];
-  for (const item of currentItems) {
+  for (const item of state.currentItems) {
     const indent = "  ".repeat(item.depth);
     const checkbox = item.done ? "[x]" : "[ ]";
     let line = `${indent}- ${checkbox} ${item.text}`;
     // Append tag values
     const tagParts = [];
     for (const t of item.tags) {
-      const def = currentTags.find((d) => d.id === t.id);
+      const def = state.currentTags.find((d) => d.id === t.id);
       if (!def) continue;
       tagParts.push(t.value != null ? `${def.name}: ${t.value}` : def.name);
     }
@@ -462,41 +431,13 @@ function showTransferMenu() {
   transferMenu.style.left = rect.left + "px";
   transferMenu.style.top = (rect.bottom + 4) + "px";
   const exportItem = document.getElementById("transfer-export");
-  exportItem.classList.toggle("disabled", !currentListId);
+  exportItem.classList.toggle("disabled", !state.currentListId);
   transferMenu.classList.remove("hidden");
 }
 
 function hideTransferMenu() {
   transferMenu.classList.add("hidden");
 }
-
-btnTransferList.addEventListener("click", (e) => {
-  e.stopPropagation();
-  if (transferMenu.classList.contains("hidden")) showTransferMenu();
-  else hideTransferMenu();
-});
-
-document.getElementById("transfer-import").addEventListener("click", () => {
-  hideTransferMenu();
-  showImportModal();
-});
-
-document.getElementById("transfer-export").addEventListener("click", () => {
-  if (!currentListId) return;
-  hideTransferMenu();
-  exportListAsMarkdown();
-});
-
-// Capture-phase mousedown: descendant click handlers that stopPropagation
-// (and, on desktop items, the onItemMouseDown/onUp dance that appears to
-// suppress the synthesized click entirely) can't prevent us from closing
-// the menu this way. mousedown fires reliably on every user interaction.
-document.addEventListener("mousedown", (e) => {
-  if (transferMenu.classList.contains("hidden")) return;
-  if (!transferMenu.contains(e.target) && e.target !== btnTransferList) {
-    hideTransferMenu();
-  }
-}, true);
 
 // -------------------------------------------------------------------
 // Import
@@ -507,7 +448,7 @@ function showImportModal() {
   importText.disabled = false;
   importNewBtn.disabled = false;
   importNewBtn.textContent = "Import as new list";
-  importCurrentBtn.disabled = !currentListId;
+  importCurrentBtn.disabled = !state.currentListId;
   importCurrentBtn.textContent = "Add to current list";
   importCancelBtn.disabled = false;
   importModal.classList.remove("hidden");
@@ -518,14 +459,9 @@ function hideImportModal() {
   importModal.classList.add("hidden");
 }
 
-importCancelBtn.addEventListener("click", hideImportModal);
-importModal.addEventListener("click", (e) => {
-  if (e.target === importModal && !importText.disabled) hideImportModal();
-});
-
 function setImportBusy(busy, activeBtn) {
   importNewBtn.disabled = busy;
-  importCurrentBtn.disabled = busy || !currentListId;
+  importCurrentBtn.disabled = busy || !state.currentListId;
   importCancelBtn.disabled = busy;
   importText.disabled = busy;
   if (activeBtn) activeBtn.dataset.origText = activeBtn.textContent;
@@ -533,28 +469,110 @@ function setImportBusy(busy, activeBtn) {
   if (!busy && activeBtn) activeBtn.textContent = activeBtn.dataset.origText;
 }
 
-importNewBtn.addEventListener("click", async () => {
-  const parsed = parseImportText(importText.value);
-  if (parsed.length === 0) return;
-  const name = prompt("List name:", "Imported list");
-  if (!name) return;
-  setImportBusy(true, importNewBtn);
-  const list = await api("/lists", { method: "POST", body: { name } });
-  await doImport(list.id, parsed);
-  setImportBusy(false, importNewBtn);
-  hideImportModal();
-  await loadLists();
-  selectList(list.id);
-});
+// Startup wiring. Called once from main.js after every module has loaded, in
+// the order main.js lists the modules. Top-level code in this file only
+// declares things; anything that has to *run* at startup belongs in here.
+export function init() {
+  btnNewList.addEventListener("click", () => {
+    const li = document.createElement("li");
+    li.className = "new-list-entry";
+    const inp = document.createElement("input");
+    inp.type = "text";
+    inp.className = "list-rename-input";
+    inp.placeholder = "New list name\u2026";
+    li.appendChild(inp);
+    listIndex.insertBefore(li, listIndex.firstChild);
+    inp.focus();
+    let committed = false;
+    function commit() {
+      if (committed) return;
+      committed = true;
+      const name = inp.value.trim();
+      if (name) {
+        api("/lists", { method: "POST", body: { name } }).then((data) => {
+          loadLists();
+          selectList(data.id);
+        });
+      } else {
+        li.remove();
+      }
+    }
+    inp.addEventListener("blur", commit);
+    inp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); inp.blur(); }
+      if (e.key === "Escape") { inp.value = ""; inp.blur(); }
+      e.stopPropagation();
+    });
+  });
 
-importCurrentBtn.addEventListener("click", async () => {
-  if (!currentListId) return;
-  const parsed = parseImportText(importText.value);
-  if (parsed.length === 0) return;
-  setImportBusy(true, importCurrentBtn);
-  await doImport(currentListId, parsed);
-  setImportBusy(false, importCurrentBtn);
-  hideImportModal();
-  await refreshItems();
-});
+  listTitle.addEventListener("blur", async () => {
+    if (!state.currentListId) return;
+    const name = listTitle.textContent.trim();
+    if (name) {
+      await api(`/lists/${state.currentListId}`, { method: "PATCH", body: { name } });
+      await loadLists();
+    }
+  });
 
+  listTitle.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); listTitle.blur(); }
+  });
+
+  btnTransferList.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (transferMenu.classList.contains("hidden")) showTransferMenu();
+    else hideTransferMenu();
+  });
+
+  document.getElementById("transfer-import").addEventListener("click", () => {
+    hideTransferMenu();
+    showImportModal();
+  });
+
+  document.getElementById("transfer-export").addEventListener("click", () => {
+    if (!state.currentListId) return;
+    hideTransferMenu();
+    exportListAsMarkdown();
+  });
+
+  // Capture-phase mousedown: descendant click handlers that stopPropagation
+  // (and, on desktop items, the onItemMouseDown/onUp dance that appears to
+  // suppress the synthesized click entirely) can't prevent us from closing
+  // the menu this way. mousedown fires reliably on every user interaction.
+  document.addEventListener("mousedown", (e) => {
+    if (transferMenu.classList.contains("hidden")) return;
+    if (!transferMenu.contains(e.target) && e.target !== btnTransferList) {
+      hideTransferMenu();
+    }
+  }, true);
+
+  importCancelBtn.addEventListener("click", hideImportModal);
+  importModal.addEventListener("click", (e) => {
+    if (e.target === importModal && !importText.disabled) hideImportModal();
+  });
+
+  importNewBtn.addEventListener("click", async () => {
+    const parsed = parseImportText(importText.value);
+    if (parsed.length === 0) return;
+    const name = prompt("List name:", "Imported list");
+    if (!name) return;
+    setImportBusy(true, importNewBtn);
+    const list = await api("/lists", { method: "POST", body: { name } });
+    await doImport(list.id, parsed);
+    setImportBusy(false, importNewBtn);
+    hideImportModal();
+    await loadLists();
+    selectList(list.id);
+  });
+
+  importCurrentBtn.addEventListener("click", async () => {
+    if (!state.currentListId) return;
+    const parsed = parseImportText(importText.value);
+    if (parsed.length === 0) return;
+    setImportBusy(true, importCurrentBtn);
+    await doImport(state.currentListId, parsed);
+    setImportBusy(false, importCurrentBtn);
+    hideImportModal();
+    await refreshItems();
+  });
+}

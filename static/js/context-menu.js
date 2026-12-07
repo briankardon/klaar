@@ -1,22 +1,33 @@
+import { selectedIds, state } from "./state.js";
+import {
+  addTagToItem, api, friendlyDate, itemHasTag, itemsEl, itemTagValue, mobileQuery,
+  removeTagFromItemData, setTagValue, spreadTagValueToSelection,
+} from "./core.js";
+import { applySelectionStyles, getChildRange, getVisibleItemIds } from "./selection.js";
+import { MAX_DEPTH, renderItems } from "./items.js";
+import { onMutationFailed, settleMutation, updateItem } from "./mutations.js";
+import { hideListContextMenu } from "./list-menu.js";
+import { itemsContainer } from "./mobile.js";
+import { panelBackdrop } from "./shell.js";
+
 // -------------------------------------------------------------------
 // Context menu
 // -------------------------------------------------------------------
 
-const ctxMenu = document.getElementById("context-menu");
+export const ctxMenu = document.getElementById("context-menu");
 const ctxHeader = document.getElementById("context-menu-header");
 const ctxDelete = document.getElementById("ctx-delete");
 const ctxCopy = document.getElementById("ctx-copy");
 const ctxTags = document.getElementById("ctx-tags");
-let ctxItemId = null;
 let ctxHierarchy = false;
 
-function showContextMenu(e, itemId, hierarchy) {
+export function showContextMenu(e, itemId, hierarchy) {
   e.preventDefault();
   hideListContextMenu();
-  ctxItemId = itemId;
+  state.ctxItemId = itemId;
   ctxHierarchy = hierarchy;
 
-  const item = currentItems.find((it) => it.id === itemId);
+  const item = state.currentItems.find((it) => it.id === itemId);
   if (!item) return;
 
   updateContextMenuActions(item, hierarchy);
@@ -24,7 +35,7 @@ function showContextMenu(e, itemId, hierarchy) {
   // Tag checklist. The tick marks describe every item the menu acts on.
   const targets = contextMenuTargets(item, hierarchy);
   ctxTags.innerHTML = "";
-  for (const tagDef of currentTags) {
+  for (const tagDef of state.currentTags) {
     ctxTags.appendChild(buildContextTagRow(item, tagDef, hierarchy, targets));
   }
 
@@ -38,11 +49,11 @@ function showContextMenu(e, itemId, hierarchy) {
 // when the item is part of one, otherwise just the item.
 function contextMenuTargets(item, hierarchy) {
   if (hierarchy) {
-    const [start, end] = getChildRange(currentItems.indexOf(item));
-    return [item, ...currentItems.slice(start, end)];
+    const [start, end] = getChildRange(state.currentItems.indexOf(item));
+    return [item, ...state.currentItems.slice(start, end)];
   }
   if (selectedIds.size > 1 && selectedIds.has(item.id)) {
-    return currentItems.filter((it) => selectedIds.has(it.id));
+    return state.currentItems.filter((it) => selectedIds.has(it.id));
   }
   return [item];
 }
@@ -71,7 +82,7 @@ function updateContextMenuActions(item, hierarchy) {
   }
 
   // Select to here (only when there's already a selection to extend from)
-  const showSelectTo = lastSelectedId && lastSelectedId !== item.id;
+  const showSelectTo = state.lastSelectedId && state.lastSelectedId !== item.id;
   document.getElementById("ctx-select-to").style.display = showSelectTo ? "" : "none";
 }
 
@@ -228,14 +239,14 @@ function positionContextMenu(e, itemId) {
   ctxMenu.style.top = y + "px";
 }
 
-function hideContextMenu() {
+export function hideContextMenu() {
   ctxMenu.classList.add("hidden");
   ctxMenu.classList.remove("peek");
   if (mobileQuery.matches) {
     panelBackdrop.classList.remove("active");
     panelBackdrop.style.pointerEvents = "";
   }
-  ctxItemId = null;
+  state.ctxItemId = null;
 }
 
 function isTextTruncated(itemId) {
@@ -244,9 +255,9 @@ function isTextTruncated(itemId) {
   return el.scrollWidth > el.clientWidth + 1;
 }
 
-function showPeek(itemId) {
+export function showPeek(itemId) {
   if (!mobileQuery.matches) return;
-  const item = currentItems.find((it) => it.id === itemId);
+  const item = state.currentItems.find((it) => it.id === itemId);
   if (!item) return;
 
   const multiSel = selectedIds.size > 1;
@@ -260,7 +271,7 @@ function showPeek(itemId) {
     ctxHeader.textContent = item.text || "(empty)";
   }
 
-  ctxItemId = itemId;
+  state.ctxItemId = itemId;
   ctxHierarchy = false;
   ctxMenu.classList.remove("hidden");
   ctxMenu.classList.add("peek");
@@ -271,25 +282,13 @@ function showPeek(itemId) {
   panelBackdrop.style.pointerEvents = "";
 }
 
-// Tap on the peek opens the full context menu
-(function setupPeekTap() {
-  if (!ctxMenu) return;
-  ctxMenu.addEventListener("click", (e) => {
-    if (!ctxMenu.classList.contains("peek")) return;
-    if (!ctxItemId) return;
-    e.stopPropagation();
-    const fakeEvent = { preventDefault() {}, clientX: 0, clientY: 0 };
-    showContextMenu(fakeEvent, ctxItemId, false);
-  });
-})();
-
 function toggleTagOnContextItem(tagId) {
-  const item = currentItems.find((it) => it.id === ctxItemId);
+  const item = state.currentItems.find((it) => it.id === state.ctxItemId);
   if (!item) return;
   // If multiple items are selected and the context target is one of them,
   // apply the toggle across the whole selection.
-  if (selectedIds.size > 1 && selectedIds.has(ctxItemId)) {
-    const block = currentItems.filter((it) => selectedIds.has(it.id));
+  if (selectedIds.size > 1 && selectedIds.has(state.ctxItemId)) {
+    const block = state.currentItems.filter((it) => selectedIds.has(it.id));
     const allHave = block.every((it) => itemHasTag(it, tagId));
     const updates = [];
     for (const it of block) {
@@ -298,7 +297,7 @@ function toggleTagOnContextItem(tagId) {
       updates.push({ id: it.id, tags: [...it.tags] });
     }
     renderItems();
-    api(`/lists/${currentListId}/items`, {
+    api(`/lists/${state.currentListId}/items`, {
       method: "PATCH",
       body: { updates },
     }).then(settleMutation, onMutationFailed);
@@ -311,7 +310,7 @@ function toggleTagOnContextItem(tagId) {
     addTagToItem(item, tagId);
   }
   renderItems();
-  api(`/lists/${currentListId}/items/${ctxItemId}`, {
+  api(`/lists/${state.currentListId}/items/${state.ctxItemId}`, {
     method: "PATCH",
     body: { tags: item.tags },
   }).then(settleMutation, onMutationFailed);
@@ -319,11 +318,11 @@ function toggleTagOnContextItem(tagId) {
 }
 
 function toggleTagOnContextHierarchy(tagId) {
-  const item = currentItems.find((it) => it.id === ctxItemId);
+  const item = state.currentItems.find((it) => it.id === state.ctxItemId);
   if (!item) return;
-  const dataIdx = currentItems.indexOf(item);
+  const dataIdx = state.currentItems.indexOf(item);
   const [start, end] = getChildRange(dataIdx);
-  const block = [item, ...currentItems.slice(start, end)];
+  const block = [item, ...state.currentItems.slice(start, end)];
   const allHave = block.every((it) => itemHasTag(it, tagId));
   const updates = [];
   for (const it of block) {
@@ -335,7 +334,7 @@ function toggleTagOnContextHierarchy(tagId) {
     updates.push({ id: it.id, tags: [...it.tags] });
   }
   renderItems();
-  api(`/lists/${currentListId}/items`, {
+  api(`/lists/${state.currentListId}/items`, {
     method: "PATCH",
     body: { updates },
   }).then(settleMutation, onMutationFailed);
@@ -344,224 +343,242 @@ function toggleTagOnContextHierarchy(tagId) {
 
 function showContextMenuForCurrentItem() {
   // Re-show the menu at its current position to refresh tag checks
-  if (!ctxItemId) return;
+  if (!state.ctxItemId) return;
   const rect = ctxMenu.getBoundingClientRect();
   const fakeEvent = { preventDefault() {}, clientX: rect.left, clientY: rect.top };
-  showContextMenu(fakeEvent, ctxItemId, ctxHierarchy);
+  showContextMenu(fakeEvent, state.ctxItemId, ctxHierarchy);
 }
-
-ctxDelete.addEventListener("click", () => {
-  if (!ctxItemId) return;
-  let ids;
-  if (selectedIds.size > 1 && selectedIds.has(ctxItemId)) {
-    ids = new Set(selectedIds);
-  } else if (ctxHierarchy) {
-    const item = currentItems.find((it) => it.id === ctxItemId);
-    if (!item) return;
-    const dataIdx = currentItems.indexOf(item);
-    const [start, end] = getChildRange(dataIdx);
-    ids = new Set([item.id, ...currentItems.slice(start, end).map((it) => it.id)]);
-  } else {
-    ids = new Set([ctxItemId]);
-  }
-  currentItems = currentItems.filter((it) => !ids.has(it.id));
-  selectedIds.clear();
-  renderItems();
-  api(`/lists/${currentListId}/items/bulk-delete`, {
-    method: "POST",
-    body: { item_ids: [...ids] },
-  }).then(settleMutation, onMutationFailed);
-  hideContextMenu();
-});
-
-ctxCopy.addEventListener("click", async () => {
-  if (!ctxItemId) return;
-  let items;
-  if (selectedIds.size > 1 && selectedIds.has(ctxItemId)) {
-    // Copy all selected items in their list order
-    items = currentItems.filter((it) => selectedIds.has(it.id));
-  } else if (ctxHierarchy) {
-    const item = currentItems.find((it) => it.id === ctxItemId);
-    if (!item) return;
-    const dataIdx = currentItems.indexOf(item);
-    const [start, end] = getChildRange(dataIdx);
-    items = [item, ...currentItems.slice(start, end)];
-  } else {
-    const item = currentItems.find((it) => it.id === ctxItemId);
-    if (!item) return;
-    items = [item];
-  }
-  const baseDepth = items[0].depth;
-  const lines = items.map((it) => {
-    const indent = "  ".repeat(Math.max(0, it.depth - baseDepth));
-    const checkbox = it.done ? "[x]" : "[ ]";
-    return `${indent}- ${checkbox} ${it.text}`;
-  });
-  await navigator.clipboard.writeText(lines.join("\n"));
-  hideContextMenu();
-});
-
-document.getElementById("ctx-link").addEventListener("click", () => {
-  const url = document.getElementById("ctx-link").dataset.url;
-  if (url) {
-    window.open(url, "_blank", "noopener");
-    hideContextMenu();
-  }
-});
 
 const ctxGather = document.getElementById("ctx-gather");
 
-ctxGather.addEventListener("click", () => {
-  if (!ctxItemId) return;
-  const target = currentItems.find((it) => it.id === ctxItemId);
-  if (!target) return;
-  const targetIdx = currentItems.indexOf(target);
-  const targetName = target.text.trim().toLowerCase();
-  const targetDepth = target.depth;
+// Startup wiring. Called once from main.js after every module has loaded, in
+// the order main.js lists the modules. Top-level code in this file only
+// declares things; anything that has to *run* at startup belongs in here.
+export function init() {
+  // Tap on the peek opens the full context menu
+  (function setupPeekTap() {
+    if (!ctxMenu) return;
+    ctxMenu.addEventListener("click", (e) => {
+      if (!ctxMenu.classList.contains("peek")) return;
+      if (!state.ctxItemId) return;
+      e.stopPropagation();
+      const fakeEvent = { preventDefault() {}, clientX: 0, clientY: 0 };
+      showContextMenu(fakeEvent, state.ctxItemId, false);
+    });
+  })();
 
-  // Determine search scope
-  let scopeStart = 0;
-  let scopeEnd = currentItems.length;
-  if (targetDepth > 0) {
-    // Find parent's hierarchy bounds
-    for (let i = targetIdx - 1; i >= 0; i--) {
-      if (currentItems[i].depth < targetDepth) {
-        scopeStart = i + 1;
-        break;
+  ctxDelete.addEventListener("click", () => {
+    if (!state.ctxItemId) return;
+    let ids;
+    if (selectedIds.size > 1 && selectedIds.has(state.ctxItemId)) {
+      ids = new Set(selectedIds);
+    } else if (ctxHierarchy) {
+      const item = state.currentItems.find((it) => it.id === state.ctxItemId);
+      if (!item) return;
+      const dataIdx = state.currentItems.indexOf(item);
+      const [start, end] = getChildRange(dataIdx);
+      ids = new Set([item.id, ...state.currentItems.slice(start, end).map((it) => it.id)]);
+    } else {
+      ids = new Set([state.ctxItemId]);
+    }
+    state.currentItems = state.currentItems.filter((it) => !ids.has(it.id));
+    selectedIds.clear();
+    renderItems();
+    api(`/lists/${state.currentListId}/items/bulk-delete`, {
+      method: "POST",
+      body: { item_ids: [...ids] },
+    }).then(settleMutation, onMutationFailed);
+    hideContextMenu();
+  });
+
+  ctxCopy.addEventListener("click", async () => {
+    if (!state.ctxItemId) return;
+    let items;
+    if (selectedIds.size > 1 && selectedIds.has(state.ctxItemId)) {
+      // Copy all selected items in their list order
+      items = state.currentItems.filter((it) => selectedIds.has(it.id));
+    } else if (ctxHierarchy) {
+      const item = state.currentItems.find((it) => it.id === state.ctxItemId);
+      if (!item) return;
+      const dataIdx = state.currentItems.indexOf(item);
+      const [start, end] = getChildRange(dataIdx);
+      items = [item, ...state.currentItems.slice(start, end)];
+    } else {
+      const item = state.currentItems.find((it) => it.id === state.ctxItemId);
+      if (!item) return;
+      items = [item];
+    }
+    const baseDepth = items[0].depth;
+    const lines = items.map((it) => {
+      const indent = "  ".repeat(Math.max(0, it.depth - baseDepth));
+      const checkbox = it.done ? "[x]" : "[ ]";
+      return `${indent}- ${checkbox} ${it.text}`;
+    });
+    await navigator.clipboard.writeText(lines.join("\n"));
+    hideContextMenu();
+  });
+
+  document.getElementById("ctx-link").addEventListener("click", () => {
+    const url = document.getElementById("ctx-link").dataset.url;
+    if (url) {
+      window.open(url, "_blank", "noopener");
+      hideContextMenu();
+    }
+  });
+
+  ctxGather.addEventListener("click", () => {
+    if (!state.ctxItemId) return;
+    const target = state.currentItems.find((it) => it.id === state.ctxItemId);
+    if (!target) return;
+    const targetIdx = state.currentItems.indexOf(target);
+    const targetName = target.text.trim().toLowerCase();
+    const targetDepth = target.depth;
+
+    // Determine search scope
+    let scopeStart = 0;
+    let scopeEnd = state.currentItems.length;
+    if (targetDepth > 0) {
+      // Find parent's hierarchy bounds
+      for (let i = targetIdx - 1; i >= 0; i--) {
+        if (state.currentItems[i].depth < targetDepth) {
+          scopeStart = i + 1;
+          break;
+        }
+      }
+      const parentIdx = scopeStart - 1;
+      if (parentIdx >= 0) {
+        const [, pEnd] = getChildRange(parentIdx);
+        scopeEnd = pEnd;
       }
     }
-    const parentIdx = scopeStart - 1;
-    if (parentIdx >= 0) {
-      const [, pEnd] = getChildRange(parentIdx);
-      scopeEnd = pEnd;
-    }
-  }
 
-  // Find matching items at the same depth within scope
-  const matchIndices = [];
-  for (let i = scopeStart; i < scopeEnd; i++) {
-    if (i === targetIdx) continue;
-    if (currentItems[i].depth === targetDepth &&
-        currentItems[i].text.trim().toLowerCase() === targetName) {
-      matchIndices.push(i);
+    // Find matching items at the same depth within scope
+    const matchIndices = [];
+    for (let i = scopeStart; i < scopeEnd; i++) {
+      if (i === targetIdx) continue;
+      if (state.currentItems[i].depth === targetDepth &&
+          state.currentItems[i].text.trim().toLowerCase() === targetName) {
+        matchIndices.push(i);
+      }
     }
-  }
 
-  if (matchIndices.length === 0) {
+    if (matchIndices.length === 0) {
+      hideContextMenu();
+      return;
+    }
+
+    // Collect children from each match (in global order) and remove duplicates
+    const childrenToGather = [];
+    const indicesToRemove = new Set();
+    // Process matches in reverse so indices stay valid
+    for (const mi of matchIndices.slice().reverse()) {
+      const [cStart, cEnd] = getChildRange(mi);
+      // Collect children, adjusting depth relative to target
+      for (let c = cStart; c < cEnd; c++) {
+        childrenToGather.push(state.currentItems[c]);
+        indicesToRemove.add(c);
+      }
+      // Mark the duplicate parent for removal
+      indicesToRemove.add(mi);
+    }
+
+    // Sort gathered children by their original index to maintain global order
+    childrenToGather.sort((a, b) => state.currentItems.indexOf(a) - state.currentItems.indexOf(b));
+
+    // Find where to insert: after target's existing children
+    const [, targetChildEnd] = getChildRange(targetIdx);
+
+    // Remove gathered items from list
+    state.currentItems = state.currentItems.filter((_, i) => !indicesToRemove.has(i));
+
+    // Find target's new position (may have shifted after removals)
+    const newTargetIdx = state.currentItems.indexOf(target);
+    const [, newEnd] = getChildRange(newTargetIdx);
+
+    // Insert gathered children after existing children
+    state.currentItems.splice(newEnd, 0, ...childrenToGather);
+
+    renderItems();
+    hideContextMenu();  // (clears state.ctxItemId — hence target.id below)
+
+    // Send gather request to server
+    api(`/lists/${state.currentListId}/items/gather`, {
+      method: "POST",
+      body: { item_id: target.id },
+    }).then(settleMutation, onMutationFailed);
+  });
+
+  document.getElementById("ctx-indent").addEventListener("click", () => {
+    if (!state.ctxItemId) return;
+    // Read the target before hiding: hideContextMenu() clears state.ctxItemId.
+    const ids = selectedIds.size > 1 ? [...selectedIds] : [state.ctxItemId];
     hideContextMenu();
-    return;
-  }
-
-  // Collect children from each match (in global order) and remove duplicates
-  const childrenToGather = [];
-  const indicesToRemove = new Set();
-  // Process matches in reverse so indices stay valid
-  for (const mi of matchIndices.slice().reverse()) {
-    const [cStart, cEnd] = getChildRange(mi);
-    // Collect children, adjusting depth relative to target
-    for (let c = cStart; c < cEnd; c++) {
-      childrenToGather.push(currentItems[c]);
-      indicesToRemove.add(c);
+    const updates = [];
+    for (const id of ids) {
+      const item = state.currentItems.find(it => it.id === id);
+      if (item && item.depth < 20) {
+        item.depth += 1;
+        updates.push({ id, depth: item.depth });
+      }
     }
-    // Mark the duplicate parent for removal
-    indicesToRemove.add(mi);
-  }
+    if (updates.length === 0) return;
+    renderItems();
+    api(`/lists/${state.currentListId}/items`, {
+      method: "PATCH",
+      body: { updates },
+    }).then(settleMutation, onMutationFailed);
+  });
 
-  // Sort gathered children by their original index to maintain global order
-  childrenToGather.sort((a, b) => currentItems.indexOf(a) - currentItems.indexOf(b));
-
-  // Find where to insert: after target's existing children
-  const [, targetChildEnd] = getChildRange(targetIdx);
-
-  // Remove gathered items from list
-  currentItems = currentItems.filter((_, i) => !indicesToRemove.has(i));
-
-  // Find target's new position (may have shifted after removals)
-  const newTargetIdx = currentItems.indexOf(target);
-  const [, newEnd] = getChildRange(newTargetIdx);
-
-  // Insert gathered children after existing children
-  currentItems.splice(newEnd, 0, ...childrenToGather);
-
-  renderItems();
-  hideContextMenu();
-
-  // Send gather request to server
-  api(`/lists/${currentListId}/items/gather`, {
-    method: "POST",
-    body: { item_id: ctxItemId },
-  }).then(settleMutation, onMutationFailed);
-});
-
-document.getElementById("ctx-indent").addEventListener("click", () => {
-  if (!ctxItemId) return;
-  hideContextMenu();
-  const ids = selectedIds.size > 1 ? [...selectedIds] : [ctxItemId];
-  const updates = [];
-  for (const id of ids) {
-    const item = currentItems.find(it => it.id === id);
-    if (item && item.depth < 20) {
-      item.depth += 1;
-      updates.push({ id, depth: item.depth });
-    }
-  }
-  if (updates.length === 0) return;
-  renderItems();
-  api(`/lists/${currentListId}/items`, {
-    method: "PATCH",
-    body: { updates },
-  }).then(settleMutation, onMutationFailed);
-});
-
-document.getElementById("ctx-outdent").addEventListener("click", () => {
-  if (!ctxItemId) return;
-  hideContextMenu();
-  const ids = selectedIds.size > 1 ? [...selectedIds] : [ctxItemId];
-  const updates = [];
-  for (const id of ids) {
-    const item = currentItems.find(it => it.id === id);
-    if (item && item.depth > 0) {
-      item.depth -= 1;
-      updates.push({ id, depth: item.depth });
-    }
-  }
-  if (updates.length === 0) return;
-  renderItems();
-  api(`/lists/${currentListId}/items`, {
-    method: "PATCH",
-    body: { updates },
-  }).then(settleMutation, onMutationFailed);
-});
-
-document.getElementById("ctx-select-to").addEventListener("click", () => {
-  if (!ctxItemId || !lastSelectedId) return;
-  const targetId = ctxItemId;
-  hideContextMenu();
-  const visibleIds = getVisibleItemIds();
-  const anchorIdx = visibleIds.indexOf(lastSelectedId);
-  const targetIdx = visibleIds.indexOf(targetId);
-  if (anchorIdx === -1 || targetIdx === -1) return;
-  const from = Math.min(anchorIdx, targetIdx);
-  const to = Math.max(anchorIdx, targetIdx);
-  selectedIds.clear();
-  for (let i = from; i <= to; i++) {
-    selectedIds.add(visibleIds[i]);
-  }
-  applySelectionStyles();
-});
-
-// Close context menu on mousedown elsewhere. Capture phase + mousedown
-// (not click) so descendants can't stopPropagation us away, and so the
-// onItemMouseDown/onUp dance on desktop items — which seems to suppress
-// the subsequent click event entirely — doesn't leave the menu stuck open.
-document.addEventListener("mousedown", (e) => {
-  if (ctxMenu.classList.contains("hidden")) return;
-  if (!ctxMenu.contains(e.target)) {
+  document.getElementById("ctx-outdent").addEventListener("click", () => {
+    if (!state.ctxItemId) return;
+    // Read the target before hiding: hideContextMenu() clears state.ctxItemId.
+    const ids = selectedIds.size > 1 ? [...selectedIds] : [state.ctxItemId];
     hideContextMenu();
-  }
-}, true);
-document.addEventListener("contextmenu", (e) => {
-  if (ctxMenu.classList.contains("hidden")) return;
-  if (!ctxMenu.contains(e.target) && !e.target.closest(".item")) hideContextMenu();
-}, true);
+    const updates = [];
+    for (const id of ids) {
+      const item = state.currentItems.find(it => it.id === id);
+      if (item && item.depth > 0) {
+        item.depth -= 1;
+        updates.push({ id, depth: item.depth });
+      }
+    }
+    if (updates.length === 0) return;
+    renderItems();
+    api(`/lists/${state.currentListId}/items`, {
+      method: "PATCH",
+      body: { updates },
+    }).then(settleMutation, onMutationFailed);
+  });
 
+  document.getElementById("ctx-select-to").addEventListener("click", () => {
+    if (!state.ctxItemId || !state.lastSelectedId) return;
+    const targetId = state.ctxItemId;
+    hideContextMenu();
+    const visibleIds = getVisibleItemIds();
+    const anchorIdx = visibleIds.indexOf(state.lastSelectedId);
+    const targetIdx = visibleIds.indexOf(targetId);
+    if (anchorIdx === -1 || targetIdx === -1) return;
+    const from = Math.min(anchorIdx, targetIdx);
+    const to = Math.max(anchorIdx, targetIdx);
+    selectedIds.clear();
+    for (let i = from; i <= to; i++) {
+      selectedIds.add(visibleIds[i]);
+    }
+    applySelectionStyles();
+  });
+
+  // Close context menu on mousedown elsewhere. Capture phase + mousedown
+  // (not click) so descendants can't stopPropagation us away, and so the
+  // onItemMouseDown/onUp dance on desktop items — which seems to suppress
+  // the subsequent click event entirely — doesn't leave the menu stuck open.
+  document.addEventListener("mousedown", (e) => {
+    if (ctxMenu.classList.contains("hidden")) return;
+    if (!ctxMenu.contains(e.target)) {
+      hideContextMenu();
+    }
+  }, true);
+  document.addEventListener("contextmenu", (e) => {
+    if (ctxMenu.classList.contains("hidden")) return;
+    if (!ctxMenu.contains(e.target) && !e.target.closest(".item")) hideContextMenu();
+  }, true);
+}

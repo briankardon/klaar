@@ -1,10 +1,21 @@
+import { hiddenTagIds, selectedIds, state, tagFilters } from "./state.js";
+import {
+  addTagToItem, api, btnNewTag, itemHasTag, removeTagFromItemData, tagListEl,
+} from "./core.js";
+import { getChildRange } from "./selection.js";
+import { renderItems } from "./items.js";
+import { onMutationFailed, settleMutation } from "./mutations.js";
+import { toggleSort, toggleTagFilter } from "./filters.js";
+import { markActiveViewDirty } from "./views.js";
+import { DRAG_THRESHOLD } from "./drag.js";
+
 // -------------------------------------------------------------------
 // Tags
 // -------------------------------------------------------------------
 
-function renderTagPane() {
+export function renderTagPane() {
   tagListEl.innerHTML = "";
-  for (const tag of currentTags) {
+  for (const tag of state.currentTags) {
     const li = document.createElement("li");
     li.className = "tag-entry" + (hiddenTagIds.has(tag.id) ? " tag-hidden" : "");
 
@@ -73,8 +84,8 @@ function renderTagPane() {
 
     // Sort toggle
     const sortBtn = document.createElement("button");
-    const isSorted = currentSort && currentSort.tagId === tag.id;
-    const sortDir = isSorted ? currentSort.direction : null;
+    const isSorted = state.currentSort && state.currentSort.tagId === tag.id;
+    const sortDir = isSorted ? state.currentSort.direction : null;
     sortBtn.className = "tag-sort-btn" + (isSorted ? " active" : "");
     sortBtn.textContent = sortDir === "asc" ? "\u25b2" : sortDir === "desc" ? "\u25bc" : "\u2195";
     sortBtn.title = isSorted ? `Sorted ${sortDir} (click to cycle)` : "Sort by this tag";
@@ -118,7 +129,7 @@ function onTagMouseDown(e, tagId) {
     if (!started && dy >= DRAG_THRESHOLD) {
       started = true;
       document.body.style.userSelect = "none";
-      const srcIdx = currentTags.findIndex(t => t.id === tagId);
+      const srcIdx = state.currentTags.findIndex(t => t.id === tagId);
       const sourceEl = tagListEl.children[srcIdx];
       const rect = sourceEl.getBoundingClientRect();
 
@@ -128,8 +139,8 @@ function onTagMouseDown(e, tagId) {
       ghost.style.width = rect.width + "px";
       const ghostDot = document.createElement("span");
       ghostDot.className = "tag-color-dot";
-      ghostDot.style.background = currentTags[srcIdx].color;
-      ghost.append(ghostDot, currentTags[srcIdx].name);
+      ghostDot.style.background = state.currentTags[srcIdx].color;
+      ghost.append(ghostDot, state.currentTags[srcIdx].name);
       ghost.style.left = rect.left + "px";
       ghost.style.top = rect.top + "px";
       document.body.appendChild(ghost);
@@ -168,20 +179,20 @@ function onTagDragMove(e) {
   const relY = e.clientY - listRect.top;
   const entryHeight = tagEntries.length > 0 ? tagEntries[0].offsetHeight : 26;
   let targetRow = Math.round(relY / entryHeight);
-  targetRow = Math.max(0, Math.min(targetRow, currentTags.length));
+  targetRow = Math.max(0, Math.min(targetRow, state.currentTags.length));
 
-  const srcIdx = currentTags.findIndex((t) => t.id === tagDragState.tagId);
+  const srcIdx = state.currentTags.findIndex((t) => t.id === tagDragState.tagId);
   if (srcIdx === -1 || targetRow === srcIdx) return;
 
-  const [moved] = currentTags.splice(srcIdx, 1);
+  const [moved] = state.currentTags.splice(srcIdx, 1);
   const insertIdx = targetRow > srcIdx ? targetRow - 1 : targetRow;
-  currentTags.splice(insertIdx, 0, moved);
+  state.currentTags.splice(insertIdx, 0, moved);
 
   renderTagPane();
   renderItems();
 
   // Re-mark source
-  const newSrc = tagListEl.querySelector(`.tag-entry:nth-child(${currentTags.findIndex(t => t.id === tagDragState.tagId) + 1})`);
+  const newSrc = tagListEl.querySelector(`.tag-entry:nth-child(${state.currentTags.findIndex(t => t.id === tagDragState.tagId) + 1})`);
   if (newSrc) newSrc.classList.add("tag-drag-source");
 }
 
@@ -195,9 +206,9 @@ function onTagDragEnd() {
   renderItems();
 
   // Send new order to server
-  api(`/lists/${currentListId}/tags/reorder`, {
+  api(`/lists/${state.currentListId}/tags/reorder`, {
     method: "POST",
-    body: { order: currentTags.map((t) => t.id) },
+    body: { order: state.currentTags.map((t) => t.id) },
   }).then(settleMutation, onMutationFailed);
 }
 
@@ -211,7 +222,7 @@ function toggleTagOnItems(tagId) {
   const targetIds = getTargetItems();
   if (targetIds.length === 0) return;
 
-  const targets = currentItems.filter((it) => targetIds.includes(it.id));
+  const targets = state.currentItems.filter((it) => targetIds.includes(it.id));
   const allHave = targets.every((it) => itemHasTag(it, tagId));
   const updates = [];
   for (const it of targets) {
@@ -223,33 +234,33 @@ function toggleTagOnItems(tagId) {
     updates.push({ id: it.id, tags: [...it.tags] });
   }
   renderItems();
-  api(`/lists/${currentListId}/items`, {
+  api(`/lists/${state.currentListId}/items`, {
     method: "PATCH",
     body: { updates },
   }).then(settleMutation, onMutationFailed);
 }
 
-function removeTagFromItemById(itemId, tagId) {
-  const item = currentItems.find((it) => it.id === itemId);
+export function removeTagFromItemById(itemId, tagId) {
+  const item = state.currentItems.find((it) => it.id === itemId);
   if (!item) return;
   removeTagFromItemData(item, tagId);
   renderItems();
-  api(`/lists/${currentListId}/items/${itemId}`, {
+  api(`/lists/${state.currentListId}/items/${itemId}`, {
     method: "PATCH",
     body: { tags: item.tags },
   }).then(settleMutation, onMutationFailed);
 }
 
-function removeTagFromHierarchy(index, tagId) {
+export function removeTagFromHierarchy(index, tagId) {
   const [start, end] = getChildRange(index);
-  const block = [currentItems[index], ...currentItems.slice(start, end)];
+  const block = [state.currentItems[index], ...state.currentItems.slice(start, end)];
   const updates = [];
   for (const it of block) {
     removeTagFromItemData(it, tagId);
     updates.push({ id: it.id, tags: [...it.tags] });
   }
   renderItems();
-  api(`/lists/${currentListId}/items`, {
+  api(`/lists/${state.currentListId}/items`, {
     method: "PATCH",
     body: { updates },
   }).then(settleMutation, onMutationFailed);
@@ -258,13 +269,13 @@ function removeTagFromHierarchy(index, tagId) {
 function getHierarchyItems(targetIds) {
   const allIds = new Set();
   for (const id of targetIds) {
-    const idx = currentItems.findIndex((it) => it.id === id);
+    const idx = state.currentItems.findIndex((it) => it.id === id);
     if (idx === -1) continue;
     allIds.add(id);
     const [start, end] = getChildRange(idx);
-    for (let j = start; j < end; j++) allIds.add(currentItems[j].id);
+    for (let j = start; j < end; j++) allIds.add(state.currentItems[j].id);
   }
-  return currentItems.filter((it) => allIds.has(it.id));
+  return state.currentItems.filter((it) => allIds.has(it.id));
 }
 
 function toggleTagOnItemsWithHierarchy(tagId) {
@@ -283,73 +294,77 @@ function toggleTagOnItemsWithHierarchy(tagId) {
     updates.push({ id: it.id, tags: [...it.tags] });
   }
   renderItems();
-  api(`/lists/${currentListId}/items`, {
+  api(`/lists/${state.currentListId}/items`, {
     method: "PATCH",
     body: { updates },
   }).then(settleMutation, onMutationFailed);
 }
 
 function updateTag(tagId, fields) {
-  const tag = currentTags.find((t) => t.id === tagId);
+  const tag = state.currentTags.find((t) => t.id === tagId);
   if (tag) {
     if ("name" in fields) tag.name = fields.name;
     if ("color" in fields) tag.color = fields.color;
     renderTagPane();
     renderItems();
   }
-  api(`/lists/${currentListId}/tags/${tagId}`, {
+  api(`/lists/${state.currentListId}/tags/${tagId}`, {
     method: "PATCH",
     body: fields,
   }).then(settleMutation, onMutationFailed);
 }
 
 function deleteTag(tagId) {
-  currentTags = currentTags.filter((t) => t.id !== tagId);
-  for (const item of currentItems) {
+  state.currentTags = state.currentTags.filter((t) => t.id !== tagId);
+  for (const item of state.currentItems) {
     removeTagFromItemData(item, tagId);
   }
   hiddenTagIds.delete(tagId);
   renderTagPane();
   renderItems();
-  api(`/lists/${currentListId}/tags/${tagId}`, { method: "DELETE" })
+  api(`/lists/${state.currentListId}/tags/${tagId}`, { method: "DELETE" })
     .then(settleMutation, onMutationFailed);
 }
 
-btnNewTag.addEventListener("click", () => {
-  const li = document.createElement("li");
-  li.className = "tag-entry";
-  const inp = document.createElement("input");
-  inp.type = "text";
-  inp.className = "list-rename-input";
-  inp.placeholder = "Tag name\u2026";
-  li.appendChild(inp);
-  tagListEl.insertBefore(li, tagListEl.firstChild);
-  inp.focus();
-  let committed = false;
-  function commit() {
-    if (committed) return;
-    committed = true;
-    const name = inp.value.trim();
-    if (name) {
-      api(`/lists/${currentListId}/tags`, {
-        method: "POST",
-        body: { name },
-      }).then((tag) => {
-        if (tag && !tag.error) {
-          currentTags.push(tag);
-          renderTagPane();
-          renderItems();
-        }
-      });
-    } else {
-      li.remove();
+// Startup wiring. Called once from main.js after every module has loaded, in
+// the order main.js lists the modules. Top-level code in this file only
+// declares things; anything that has to *run* at startup belongs in here.
+export function init() {
+  btnNewTag.addEventListener("click", () => {
+    const li = document.createElement("li");
+    li.className = "tag-entry";
+    const inp = document.createElement("input");
+    inp.type = "text";
+    inp.className = "list-rename-input";
+    inp.placeholder = "Tag name\u2026";
+    li.appendChild(inp);
+    tagListEl.insertBefore(li, tagListEl.firstChild);
+    inp.focus();
+    let committed = false;
+    function commit() {
+      if (committed) return;
+      committed = true;
+      const name = inp.value.trim();
+      if (name) {
+        api(`/lists/${state.currentListId}/tags`, {
+          method: "POST",
+          body: { name },
+        }).then((tag) => {
+          if (tag && !tag.error) {
+            state.currentTags.push(tag);
+            renderTagPane();
+            renderItems();
+          }
+        });
+      } else {
+        li.remove();
+      }
     }
-  }
-  inp.addEventListener("blur", commit);
-  inp.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") { e.preventDefault(); inp.blur(); }
-    if (e.key === "Escape") { inp.value = ""; inp.blur(); }
-    e.stopPropagation();
+    inp.addEventListener("blur", commit);
+    inp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); inp.blur(); }
+      if (e.key === "Escape") { inp.value = ""; inp.blur(); }
+      e.stopPropagation();
+    });
   });
-});
-
+}

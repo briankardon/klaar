@@ -254,25 +254,10 @@
   </div>
 
   <script src="/static/theme.js"></script>
-  <!-- Classic scripts sharing one global scope. ORDER MATTERS: code that runs at
-       load time may only call functions from its own or an earlier file.
-       See the file map in README.md. -->
-  <script src="/static/js/core.js"></script>
-  <script src="/static/js/lists.js"></script>
-  <script src="/static/js/selection.js"></script>
-  <script src="/static/js/items.js"></script>
-  <script src="/static/js/mutations.js"></script>
-  <script src="/static/js/filters.js"></script>
-  <script src="/static/js/tags.js"></script>
-  <script src="/static/js/views.js"></script>
-  <script src="/static/js/context-menu.js"></script>
-  <script src="/static/js/keyboard.js"></script>
-  <script src="/static/js/list-menu.js"></script>
-  <script src="/static/js/undo.js"></script>
-  <script src="/static/js/drag.js"></script>
-  <script src="/static/js/mobile.js"></script>
-  <script src="/static/js/shell.js"></script>
-  <script src="/static/js/upcoming.js"></script>
-  <script src="/static/js/init.js"></script>
+  <!-- Plain script, loaded first on purpose: it reports errors from the modules below. -->
+  <script src="/static/debug-console.js"></script>
+  <!-- The app: ES modules under static/js/, entered through main.js (see README.md). -->
+  <script type="module" src="/static/js/main.js"
+          onerror="window.klaarDebugLog &amp;&amp; klaarDebugLog('ERROR: a script module failed to load')"></script>
 </body>
 </html>

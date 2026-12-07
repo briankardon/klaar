@@ -1,11 +1,19 @@
+import { selectedIds, state } from "./state.js";
+import { api, itemsEl, listIndex, listTitle } from "./core.js";
+import { loadLists, refreshItems } from "./lists.js";
+import { applySelectionStyles, getChildRange, handleSelectionClick } from "./selection.js";
+import { renderItems } from "./items.js";
+import { onMutationFailed, scheduleSyncFromServer, settleMutation } from "./mutations.js";
+import { hasActiveFilters } from "./filters.js";
+import { renderTagPane } from "./tags.js";
+
 // -------------------------------------------------------------------
 // Drag and drop
 // -------------------------------------------------------------------
 
-let dragState = null;
-const DRAG_THRESHOLD = 5;
+export const DRAG_THRESHOLD = 5;
 
-function onItemMouseDown(e, itemId, isTextClick = false) {
+export function onItemMouseDown(e, itemId, isTextClick = false) {
   // If the text input is already focused (i.e. the user is mid-edit) and
   // they're clicking back inside that same input, this click is for native
   // text selection — not item drag. Bail before installing the move/up
@@ -34,7 +42,7 @@ function onItemMouseDown(e, itemId, isTextClick = false) {
       }
       startDrag(me, itemId, startY, ctrlKey);
     }
-    if (started && dragState) {
+    if (started && state.dragState) {
       onDragMove(me);
     }
   }
@@ -50,12 +58,12 @@ function onItemMouseDown(e, itemId, isTextClick = false) {
       // — skip the re-render / style pass so we don't clobber the native text
       // selection created by double-click (word) or triple-click (line).
       if (selectedIds.size === 1 && selectedIds.has(itemId)) {
-        lastSelectedId = itemId;
+        state.lastSelectedId = itemId;
         return;
       }
       selectedIds.clear();
       selectedIds.add(itemId);
-      lastSelectedId = itemId;
+      state.lastSelectedId = itemId;
       if (hasActiveFilters()) {
         // Preserve cursor position across the re-render so the user's click
         // position in the new input isn't lost.
@@ -97,17 +105,17 @@ function startDrag(e, itemId, startY, ctrlKey) {
     blockIds = new Set(selectedIds);
     useFullReorder = true;
     // Pull selected items out, preserving their relative order
-    const selected = currentItems.filter((it) => blockIds.has(it.id));
-    const rest = currentItems.filter((it) => !blockIds.has(it.id));
+    const selected = state.currentItems.filter((it) => blockIds.has(it.id));
+    const rest = state.currentItems.filter((it) => !blockIds.has(it.id));
     // Find where the dragged item would be among the remaining items
-    const dragIdx = currentItems.findIndex((it) => it.id === itemId);
+    const dragIdx = state.currentItems.findIndex((it) => it.id === itemId);
     // Count how many non-selected items come before the drag point
     let insertAt = 0;
     for (let i = 0; i < dragIdx; i++) {
-      if (!blockIds.has(currentItems[i].id)) insertAt++;
+      if (!blockIds.has(state.currentItems[i].id)) insertAt++;
     }
     rest.splice(insertAt, 0, ...selected);
-    currentItems = rest;
+    state.currentItems = rest;
   } else if (ctrlKey) {
     // Ctrl+drag: precise mode — just this one item, leave any descendants
     // (visible or hidden) in place. Use this when you really do want to
@@ -117,9 +125,9 @@ function startDrag(e, itemId, startY, ctrlKey) {
     // Default: drag with the full subtree. Safer than dragging a parent
     // alone, because hidden descendants (filtered out or just collapsed)
     // would otherwise get orphaned at the source position.
-    const dataIdx = currentItems.findIndex((it) => it.id === itemId);
+    const dataIdx = state.currentItems.findIndex((it) => it.id === itemId);
     const [, end] = getChildRange(dataIdx);
-    blockIds = new Set(currentItems.slice(dataIdx, end).map((it) => it.id));
+    blockIds = new Set(state.currentItems.slice(dataIdx, end).map((it) => it.id));
   }
 
   const blockSize = blockIds.size;
@@ -141,7 +149,7 @@ function startDrag(e, itemId, startY, ctrlKey) {
   // Re-render to show consolidated positions
   if (useFullReorder) renderItems();
 
-  dragState = {
+  state.dragState = {
     itemId,
     ghost,
     blockIds,
@@ -149,9 +157,9 @@ function startDrag(e, itemId, startY, ctrlKey) {
     useFullReorder,
     offsetX: e.clientX - rect.left,
     offsetY: startY - rect.top,
-    itemHeight: ITEM_HEIGHT,
+    itemHeight: state.ITEM_HEIGHT,
     currentVisibleIdx: getVisibleIndex(itemId),
-    sourceListId: currentListId,
+    sourceListId: state.currentListId,
     crossListTarget: null,
     hoverListId: null,
     hoverTimer: null,
@@ -163,17 +171,17 @@ function startDrag(e, itemId, startY, ctrlKey) {
 }
 
 function getVisibleIndex(itemId) {
-  for (let i = 0; i < visibleList.length; i++) {
-    if (visibleList[i].item.id === itemId) return i;
+  for (let i = 0; i < state.visibleList.length; i++) {
+    if (state.visibleList[i].item.id === itemId) return i;
   }
   return -1;
 }
 
 function getDataIndexOfVisibleRow(visibleRow) {
-  if (visibleRow >= 0 && visibleRow < visibleList.length) {
-    return visibleList[visibleRow].dataIdx;
+  if (visibleRow >= 0 && visibleRow < state.visibleList.length) {
+    return state.visibleList[visibleRow].dataIdx;
   }
-  return currentItems.length;
+  return state.currentItems.length;
 }
 
 function markDragSource(blockIds) {
@@ -212,7 +220,7 @@ let _autoScrollFrame = null;
 let _autoScrollLastTs = 0;
 
 function updateAutoScroll(clientY) {
-  if (!dragState) { stopAutoScroll(); return; }
+  if (!state.dragState) { stopAutoScroll(); return; }
   const container = document.getElementById("items-container");
   const rect = container.getBoundingClientRect();
   const distTop = clientY - rect.top;
@@ -225,7 +233,7 @@ function updateAutoScroll(clientY) {
     const t = 1 - Math.max(0, distBottom) / AUTO_SCROLL_ZONE;
     speed = AUTO_SCROLL_MAX_SPEED * t * t;
   }
-  dragState.autoScrollSpeed = speed;
+  state.dragState.autoScrollSpeed = speed;
   // Kick off the loop only if it isn't already running. _autoScrollFrame
   // stays non-null for the entire life of the loop (including inside the
   // tick), so this guard prevents scheduling duplicate, self-multiplying
@@ -242,7 +250,7 @@ function autoScrollTick(ts) {
   // updateAutoScroll would schedule a second loop, and each tick would spawn
   // two — an exponential rAF explosion. Keeping the handle non-null until we
   // re-arm (or stop) at the end guarantees exactly one loop.
-  if (!dragState || !dragState.autoScrollSpeed) {
+  if (!state.dragState || !state.dragState.autoScrollSpeed) {
     _autoScrollFrame = null;
     return;
   }
@@ -252,13 +260,13 @@ function autoScrollTick(ts) {
   const container = document.getElementById("items-container");
   const maxScroll = container.scrollHeight - container.clientHeight;
   const before = container.scrollTop;
-  container.scrollTop = Math.max(0, Math.min(maxScroll, before + dragState.autoScrollSpeed * dt));
-  if (container.scrollTop !== before && dragState.lastMouseClientY != null) {
+  container.scrollTop = Math.max(0, Math.min(maxScroll, before + state.dragState.autoScrollSpeed * dt));
+  if (container.scrollTop !== before && state.dragState.lastMouseClientY != null) {
     // Re-run drop tracking with new scroll position — synthesize an event
     // from the saved mouse coordinates so the indicator follows correctly.
-    onDragMove({ clientX: dragState.lastMouseClientX, clientY: dragState.lastMouseClientY });
+    onDragMove({ clientX: state.dragState.lastMouseClientX, clientY: state.dragState.lastMouseClientY });
   }
-  if (dragState && dragState.autoScrollSpeed !== 0) {
+  if (state.dragState && state.dragState.autoScrollSpeed !== 0) {
     _autoScrollFrame = requestAnimationFrame(autoScrollTick);
   } else {
     _autoScrollFrame = null;
@@ -273,44 +281,44 @@ function stopAutoScroll() {
 }
 
 function onDragMove(e) {
-  if (!dragState) return;
-  const { ghost, itemId, blockIds, blockSize, offsetY, itemHeight } = dragState;
+  if (!state.dragState) return;
+  const { ghost, itemId, blockIds, blockSize, offsetY, itemHeight } = state.dragState;
 
   // Save mouse position so auto-scroll ticks can re-run drop tracking
   // with the current cursor location even when the mouse is stationary.
-  dragState.lastMouseClientX = e.clientX;
-  dragState.lastMouseClientY = e.clientY;
+  state.dragState.lastMouseClientX = e.clientX;
+  state.dragState.lastMouseClientY = e.clientY;
 
   // Move ghost to follow mouse
-  ghost.style.left = (e.clientX - dragState.offsetX) + "px";
+  ghost.style.left = (e.clientX - state.dragState.offsetX) + "px";
   ghost.style.top = (e.clientY - offsetY) + "px";
 
   // Check if mouse is over sidebar list
   const targetListEntry = getListEntryUnderMouse(e);
   clearSidebarHighlight();
 
-  if (targetListEntry && targetListEntry.dataset.id !== dragState.sourceListId) {
+  if (targetListEntry && targetListEntry.dataset.id !== state.dragState.sourceListId) {
     targetListEntry.classList.add("drag-target");
-    dragState.crossListTarget = targetListEntry.dataset.id;
+    state.dragState.crossListTarget = targetListEntry.dataset.id;
     // Suppress auto-scroll while hovering the sidebar — the gesture is
     // about switching lists, not scrolling the source.
-    dragState.autoScrollSpeed = 0;
+    state.dragState.autoScrollSpeed = 0;
 
     // Hover-to-switch: start timer to switch to hovered list
-    if (dragState.hoverListId !== targetListEntry.dataset.id) {
-      dragState.hoverListId = targetListEntry.dataset.id;
-      if (dragState.hoverTimer) clearTimeout(dragState.hoverTimer);
-      dragState.hoverTimer = setTimeout(() => {
-        switchDuringDrag(dragState.hoverListId);
+    if (state.dragState.hoverListId !== targetListEntry.dataset.id) {
+      state.dragState.hoverListId = targetListEntry.dataset.id;
+      if (state.dragState.hoverTimer) clearTimeout(state.dragState.hoverTimer);
+      state.dragState.hoverTimer = setTimeout(() => {
+        switchDuringDrag(state.dragState.hoverListId);
       }, 1000);
     }
     return;
   }
 
   // Not over sidebar — clear hover timer
-  if (dragState.hoverTimer) { clearTimeout(dragState.hoverTimer); dragState.hoverTimer = null; }
-  dragState.hoverListId = null;
-  dragState.crossListTarget = null;
+  if (state.dragState.hoverTimer) { clearTimeout(state.dragState.hoverTimer); state.dragState.hoverTimer = null; }
+  state.dragState.hoverListId = null;
+  state.dragState.crossListTarget = null;
 
   updateAutoScroll(e.clientY);
 
@@ -319,19 +327,19 @@ function onDragMove(e) {
   const liveItemsRect = itemsEl.getBoundingClientRect();
   const relY = e.clientY - liveItemsRect.top;
   let targetRow = Math.round(relY / itemHeight);
-  targetRow = Math.max(0, Math.min(targetRow, visibleList.length));
+  targetRow = Math.max(0, Math.min(targetRow, state.visibleList.length));
 
-  if (targetRow === dragState.currentVisibleIdx) return;
+  if (targetRow === state.dragState.currentVisibleIdx) return;
 
-  const srcDataIdx = currentItems.findIndex((it) => it.id === itemId);
+  const srcDataIdx = state.currentItems.findIndex((it) => it.id === itemId);
   const destDataIdx = getDataIndexOfVisibleRow(targetRow);
   if (srcDataIdx === -1 || srcDataIdx === destDataIdx) return;
 
-  const block = currentItems.splice(srcDataIdx, blockSize);
+  const block = state.currentItems.splice(srcDataIdx, blockSize);
   const insertIdx = destDataIdx > srcDataIdx ? destDataIdx - blockSize : destDataIdx;
-  currentItems.splice(Math.max(0, insertIdx), 0, ...block);
+  state.currentItems.splice(Math.max(0, insertIdx), 0, ...block);
 
-  dragState.currentVisibleIdx = targetRow;
+  state.dragState.currentVisibleIdx = targetRow;
   // Preserve scrollTop across the render. A reorder that moves the dragged
   // item under a collapsed parent shrinks visibleList, which shrinks the
   // scroll container's content height. The browser then clamps scrollTop
@@ -347,28 +355,28 @@ function onDragMove(e) {
 }
 
 async function switchDuringDrag(destListId) {
-  if (!dragState) return;
+  if (!state.dragState) return;
   // Remember source list so we can move items on drop
-  dragState.switchedList = true;
+  state.dragState.switchedList = true;
 
   // Remove dragged items from current display
-  const { blockIds } = dragState;
-  dragState.draggedItems = currentItems.filter((it) => blockIds.has(it.id));
-  currentItems = currentItems.filter((it) => !blockIds.has(it.id));
+  const { blockIds } = state.dragState;
+  state.dragState.draggedItems = state.currentItems.filter((it) => blockIds.has(it.id));
+  state.currentItems = state.currentItems.filter((it) => !blockIds.has(it.id));
 
   // Switch to destination list
   const data = await api(`/lists/${destListId}`);
-  if (!data || data.error || !dragState) return;
+  if (!data || data.error || !state.dragState) return;
 
-  currentListId = destListId;
-  currentItems = data.items;
-  currentTags = data.tags || [];
+  state.currentListId = destListId;
+  state.currentItems = data.items;
+  state.currentTags = data.tags || [];
   listTitle.textContent = data.name;
 
   // Insert dragged items at top temporarily
-  currentItems.unshift(...dragState.draggedItems);
-  dragState.blockSize = dragState.draggedItems.length;
-  dragState.currentVisibleIdx = 0;
+  state.currentItems.unshift(...state.dragState.draggedItems);
+  state.dragState.blockSize = state.dragState.draggedItems.length;
+  state.dragState.currentVisibleIdx = 0;
 
   renderItems();
   renderTagPane();
@@ -381,24 +389,24 @@ async function switchDuringDrag(destListId) {
 }
 
 function onDragEnd() {
-  if (!dragState) return;
+  if (!state.dragState) return;
   document.removeEventListener("mousemove", onDragMove);
   document.removeEventListener("mouseup", onDragEnd);
   stopAutoScroll();
 
-  const { itemId, blockIds, blockSize, useFullReorder, ghost, sourceListId, crossListTarget, switchedList } = dragState;
+  const { itemId, blockIds, blockSize, useFullReorder, ghost, sourceListId, crossListTarget, switchedList } = state.dragState;
   ghost.remove();
   clearSidebarHighlight();
-  if (dragState.hoverTimer) clearTimeout(dragState.hoverTimer);
+  if (state.dragState.hoverTimer) clearTimeout(state.dragState.hoverTimer);
 
   clearDragSource(blockIds);
 
   const itemIds = [...blockIds];
-  dragState = null;
+  state.dragState = null;
 
   if (crossListTarget && !switchedList) {
     // Simple drop on sidebar: move to top of destination list
-    currentItems = currentItems.filter((it) => !blockIds.has(it.id));
+    state.currentItems = state.currentItems.filter((it) => !blockIds.has(it.id));
     renderItems();
     api(`/lists/${crossListTarget}/items/move-from`, {
       method: "POST",
@@ -406,13 +414,13 @@ function onDragEnd() {
     }).then(() => {
       scheduleSyncFromServer();
     }).catch(() => refreshItems());
-  } else if (switchedList || currentListId !== sourceListId) {
+  } else if (switchedList || state.currentListId !== sourceListId) {
     // Dropped within switched list — commit the cross-list move at current position
-    const finalIdx = currentItems.findIndex((it) => it.id === itemId);
+    const finalIdx = state.currentItems.findIndex((it) => it.id === itemId);
     // Remove dragged items from display (server will add them)
-    currentItems = currentItems.filter((it) => !blockIds.has(it.id));
+    state.currentItems = state.currentItems.filter((it) => !blockIds.has(it.id));
     renderItems();
-    api(`/lists/${currentListId}/items/move-from`, {
+    api(`/lists/${state.currentListId}/items/move-from`, {
       method: "POST",
       body: { source_list_id: sourceListId, item_ids: itemIds, index: Math.max(0, finalIdx) },
     }).then(() => {
@@ -423,12 +431,12 @@ function onDragEnd() {
     // Normal within-list reorder
     let body;
     if (useFullReorder) {
-      body = { order: currentItems.map((it) => it.id) };
+      body = { order: state.currentItems.map((it) => it.id) };
     } else {
-      const finalIdx = currentItems.findIndex((it) => it.id === itemId);
+      const finalIdx = state.currentItems.findIndex((it) => it.id === itemId);
       body = { item_id: itemId, index: finalIdx, count: blockSize };
     }
-    api(`/lists/${currentListId}/items/reorder`, {
+    api(`/lists/${state.currentListId}/items/reorder`, {
       method: "POST",
       body,
     }).then(settleMutation, onMutationFailed);

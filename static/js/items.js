@@ -1,12 +1,30 @@
+import { collapsedIds, hiddenTagIds, selectedIds, state } from "./state.js";
+import {
+  _isMobile, api, collapseBar, foldGutter, friendlyDate, getCaretPixelX, itemHasTag, itemsEl,
+  itemTagValue, mobileQuery, setCaretFromPixelX, setTagValue, spreadTagValueToSelection,
+} from "./core.js";
+import {
+  applySelectionStyles, collapseAllAtDepth, computeCollapseHidden, expandAll,
+  expandAllAtDepthNoRender, getChildRange, growSelectionByArrow, hasChildren, toggleCollapse,
+} from "./selection.js";
+import {
+  addItemAfter, addItemBefore, changeDepthSelected, deleteItem, newItemSlotBelow,
+  onMutationFailed, settleMutation, toggleDone, toggleDoneHierarchy, toggleDoneSelected,
+  updateItem,
+} from "./mutations.js";
+import { computeFilterVisibility, getSortedItems, syncCompletionUI } from "./filters.js";
+import { removeTagFromHierarchy, removeTagFromItemById } from "./tags.js";
+import { ctxMenu, hideContextMenu, showContextMenu, showPeek } from "./context-menu.js";
+import { onItemMouseDown } from "./drag.js";
+import { commitReorderAt, renderAddDropZones, setupItemTouch, showItemMenu } from "./mobile.js";
+
 // -------------------------------------------------------------------
 // Items
 // -------------------------------------------------------------------
 
-function getItemHeight() { return mobileQuery.matches ? 36 : 26; }
-let ITEM_HEIGHT = getItemHeight();
+export function getItemHeight() { return mobileQuery.matches ? 36 : 26; }
 const RENDER_OVERSCAN = 10; // extra items above/below viewport
-const MAX_DEPTH = 20;       // must match server-side limit
-let visibleList = [];        // computed list of visible items [{item, dataIdx, isParent, isCollapsed, isFilterAncestor}]
+export const MAX_DEPTH = 20;       // must match server-side limit
 
 function computeVisibleList() {
   const displayItems = getSortedItems();
@@ -14,8 +32,8 @@ function computeVisibleList() {
   const collapseHidden = computeCollapseHidden();
   // Build O(1) lookup from item id to currentItems index
   const idToIdx = new Map();
-  for (let i = 0; i < currentItems.length; i++) {
-    idToIdx.set(currentItems[i].id, i);
+  for (let i = 0; i < state.currentItems.length; i++) {
+    idToIdx.set(state.currentItems[i].id, i);
   }
   const result = [];
   for (let i = 0; i < displayItems.length; i++) {
@@ -35,13 +53,13 @@ function computeVisibleList() {
   return result;
 }
 
-function renderItems() {
-  visibleList = computeVisibleList();
+export function renderItems() {
+  state.visibleList = computeVisibleList();
   syncCompletionUI();
-  const maxDepth = currentItems.reduce((m, it) => Math.max(m, it.depth), 0);
+  const maxDepth = state.currentItems.reduce((m, it) => Math.max(m, it.depth), 0);
   updateCollapseBar(maxDepth);
 
-  const totalHeight = visibleList.length * ITEM_HEIGHT;
+  const totalHeight = state.visibleList.length * state.ITEM_HEIGHT;
   itemsEl.style.height = totalHeight + "px";
   itemsEl.style.position = "relative";
   foldGutter.style.minHeight = totalHeight + "px";
@@ -49,16 +67,16 @@ function renderItems() {
   renderViewport();
 }
 
-function scrollToItem(itemId) {
+export function scrollToItem(itemId) {
   if (!itemId) return;
-  const row = visibleList.findIndex((v) => v.item.id === itemId);
+  const row = state.visibleList.findIndex((v) => v.item.id === itemId);
   if (row === -1) return;
   const container = document.getElementById("items-container");
-  const targetTop = row * ITEM_HEIGHT;
-  const targetBottom = targetTop + ITEM_HEIGHT;
+  const targetTop = row * state.ITEM_HEIGHT;
+  const targetBottom = targetTop + state.ITEM_HEIGHT;
   if (targetTop < container.scrollTop || targetBottom > container.scrollTop + container.clientHeight) {
     // Center the item in the viewport
-    container.scrollTop = targetTop - container.clientHeight / 2 + ITEM_HEIGHT / 2;
+    container.scrollTop = targetTop - container.clientHeight / 2 + state.ITEM_HEIGHT / 2;
   }
 }
 
@@ -91,11 +109,11 @@ function handleItemEnter(item, inp, shiftKey) {
   // Create an offscreen input and focus it synchronously to hold the keyboard
   // alive while addItemAfter/Before does async work.
   if (mobileQuery.matches) {
-    if (_keyboardHolder) _keyboardHolder.remove();
-    _keyboardHolder = document.createElement("input");
-    _keyboardHolder.style.cssText = "position:fixed;top:-9999px;opacity:0;font-size:16px;";
-    document.body.appendChild(_keyboardHolder);
-    _keyboardHolder.focus();
+    if (state._keyboardHolder) state._keyboardHolder.remove();
+    state._keyboardHolder = document.createElement("input");
+    state._keyboardHolder.style.cssText = "position:fixed;top:-9999px;opacity:0;font-size:16px;";
+    document.body.appendChild(state._keyboardHolder);
+    state._keyboardHolder.focus();
   }
   const copyTags = shiftKey ? item.tags.map(t => ({ id: t.id, value: null })) : null;
   if (inp.selectionStart === 0 && inp.value !== "") {
@@ -117,7 +135,7 @@ function saveItemTextQuietly(item, inp) {
   const val = inp.value.trim();
   if (val === item.text) return false;
   item.text = val;
-  api(`/lists/${currentListId}/items/${item.id}`, {
+  api(`/lists/${state.currentListId}/items/${item.id}`, {
     method: "PATCH",
     body: { text: val },
   }).then(settleMutation, onMutationFailed);
@@ -163,8 +181,8 @@ function buildMobileItemEditor(item) {
 
 function createMobileItemText(item) {
   // A freshly added item opens straight into its editor.
-  if (_autoEditId === item.id) {
-    _autoEditId = null;
+  if (state._autoEditId === item.id) {
+    state._autoEditId = null;
     const inp = buildMobileItemEditor(item);
     requestAnimationFrame(() => {
       inp.focus();
@@ -179,7 +197,7 @@ function createMobileItemText(item) {
   txt.addEventListener("click", (e) => {
     e.stopPropagation();
     // If a swipe gesture just completed, ignore the synthesized click
-    if (_suppressNextClick) { _suppressNextClick = false; return; }
+    if (state._suppressNextClick) { state._suppressNextClick = false; return; }
     const fullMenuOpen = !ctxMenu.classList.contains("hidden") && !ctxMenu.classList.contains("peek");
     if (fullMenuOpen) hideContextMenu();
     if (tapTimer) {
@@ -194,13 +212,13 @@ function createMobileItemText(item) {
     // First tap: toggle this item as the sole selection.
     if (selectedIds.size === 1 && selectedIds.has(item.id)) {
       selectedIds.clear();
-      lastSelectedId = null;
+      state.lastSelectedId = null;
       applySelectionStyles();
       hideContextMenu();
     } else {
       selectedIds.clear();
       selectedIds.add(item.id);
-      lastSelectedId = item.id;
+      state.lastSelectedId = item.id;
       applySelectionStyles();
       showPeek(item.id);
     }
@@ -244,7 +262,7 @@ function createDesktopItemText(item) {
       if (!selectedIds.has(item.id)) {
         selectedIds.clear();
         selectedIds.add(item.id);
-        lastSelectedId = item.id;
+        state.lastSelectedId = item.id;
       }
       growSelectionByArrow(e.key === "ArrowUp" ? -1 : 1);
     } else if (vertical || caretLeavesInput(txt, e.key)) {
@@ -296,19 +314,19 @@ function deleteEmptyItemFromKeyboard(item, key) {
 // caret lands at the end when moving backwards and the start when forwards.
 function focusNeighbourItemText(item, key, caretX) {
   const backwards = key === "ArrowUp" || key === "ArrowLeft";
-  const visRow = visibleList.findIndex((v) => v.item.id === item.id);
+  const visRow = state.visibleList.findIndex((v) => v.item.id === item.id);
   const targetRow = visRow + (backwards ? -1 : 1);
-  if (targetRow < 0 || targetRow >= visibleList.length) return;
+  if (targetRow < 0 || targetRow >= state.visibleList.length) return;
 
-  const targetTop = targetRow * ITEM_HEIGHT;
+  const targetTop = targetRow * state.ITEM_HEIGHT;
   const container = document.getElementById("items-container");
-  _suppressScrollRender = true;
+  state._suppressScrollRender = true;
   if (targetTop < container.scrollTop) container.scrollTop = targetTop;
-  if (targetTop + ITEM_HEIGHT > container.scrollTop + container.clientHeight) {
-    container.scrollTop = targetTop + ITEM_HEIGHT - container.clientHeight;
+  if (targetTop + state.ITEM_HEIGHT > container.scrollTop + container.clientHeight) {
+    container.scrollTop = targetTop + state.ITEM_HEIGHT - container.clientHeight;
   }
   renderViewport();
-  const targetId = visibleList[targetRow].item.id;
+  const targetId = state.visibleList[targetRow].item.id;
   const el = itemsEl.querySelector(`.item[data-id="${targetId}"] .item-text`);
   if (el) {
     el.focus({ preventScroll: true });
@@ -316,10 +334,10 @@ function focusNeighbourItemText(item, key, caretX) {
     else if (backwards) el.setSelectionRange(el.value.length, el.value.length);
     else el.setSelectionRange(0, 0);
   }
-  requestAnimationFrame(() => { _suppressScrollRender = false; });
+  requestAnimationFrame(() => { state._suppressScrollRender = false; });
 }
 
-function buildTagBubbleElement(tagDef, value, options = {}) {
+export function buildTagBubbleElement(tagDef, value, options = {}) {
   const isMobile = options.mobile ?? mobileQuery.matches;
   const bubble = document.createElement("span");
   bubble.className = "tag-bubble";
@@ -339,7 +357,7 @@ function buildTagBubbleElement(tagDef, value, options = {}) {
 function createTagBubbles(item, displayIdx) {
   const tagsContainer = document.createElement("span");
   tagsContainer.className = "item-tags";
-  for (const tagDef of currentTags) {
+  for (const tagDef of state.currentTags) {
     if (!itemHasTag(item, tagDef.id)) continue;
     if (hiddenTagIds.has(tagDef.id)) continue;
     const tagId = tagDef.id;
@@ -467,7 +485,7 @@ function createMenuButton(item) {
     // existing selection — the popover acts on a single item).
     selectedIds.clear();
     selectedIds.add(item.id);
-    lastSelectedId = item.id;
+    state.lastSelectedId = item.id;
     applySelectionStyles();
     showItemMenu(item.id, btn);
   });
@@ -481,12 +499,12 @@ function createDeleteButton(item) {
   btnDel.title = "Delete";
   btnDel.addEventListener("click", (e) => {
     if (e.ctrlKey) {
-      const idx = currentItems.indexOf(item);
+      const idx = state.currentItems.indexOf(item);
       const [start, end] = getChildRange(idx);
-      const ids = new Set([item.id, ...currentItems.slice(start, end).map(it => it.id)]);
-      currentItems = currentItems.filter(it => !ids.has(it.id));
+      const ids = new Set([item.id, ...state.currentItems.slice(start, end).map(it => it.id)]);
+      state.currentItems = state.currentItems.filter(it => !ids.has(it.id));
       renderItems();
-      api(`/lists/${currentListId}/items/bulk-delete`, {
+      api(`/lists/${state.currentListId}/items/bulk-delete`, {
         method: "POST",
         body: { item_ids: [...ids] },
       }).then(settleMutation, onMutationFailed);
@@ -504,25 +522,25 @@ function renderReorderDropZones(startRow, endRow) {
   // below it. (For collapsed/filtered blocks with no visible rows, nothing
   // is skipped — those would all be real moves anyway.)
   let firstBlockRow = -1, lastBlockRow = -1;
-  if (reorderBlockIds) {
-    for (let r = 0; r < visibleList.length; r++) {
-      if (reorderBlockIds.has(visibleList[r].item.id)) {
+  if (state.reorderBlockIds) {
+    for (let r = 0; r < state.visibleList.length; r++) {
+      if (state.reorderBlockIds.has(state.visibleList[r].item.id)) {
         if (firstBlockRow === -1) firstBlockRow = r;
         lastBlockRow = r;
       }
     }
   }
-  for (let row = startRow; row <= endRow && row <= visibleList.length; row++) {
+  for (let row = startRow; row <= endRow && row <= state.visibleList.length; row++) {
     if (firstBlockRow !== -1 && row >= firstBlockRow && row <= lastBlockRow + 1) continue;
     const dz = document.createElement("div");
     dz.className = "reorder-dropzone";
     dz.style.position = "absolute";
-    dz.style.top = (row * ITEM_HEIGHT - 10) + "px";
+    dz.style.top = (row * state.ITEM_HEIGHT - 10) + "px";
     dz.style.left = "0";
     dz.style.right = "0";
     dz.style.height = "20px";
     dz.style.zIndex = "50";
-    const targetDataIdx = row < visibleList.length ? visibleList[row].dataIdx : currentItems.length;
+    const targetDataIdx = row < state.visibleList.length ? state.visibleList[row].dataIdx : state.currentItems.length;
     dz.addEventListener("click", () => commitReorderAt(targetDataIdx));
     itemsEl.appendChild(dz);
   }
@@ -530,25 +548,25 @@ function renderReorderDropZones(startRow, endRow) {
 
 // --- Main viewport renderer ---
 
-function renderViewport() {
+export function renderViewport() {
   const container = document.getElementById("items-container");
   const scrollTop = container.scrollTop;
   const viewHeight = container.clientHeight;
 
-  const startRow = Math.max(0, Math.floor(scrollTop / ITEM_HEIGHT) - RENDER_OVERSCAN);
-  const endRow = Math.min(visibleList.length, Math.ceil((scrollTop + viewHeight) / ITEM_HEIGHT) + RENDER_OVERSCAN);
+  const startRow = Math.max(0, Math.floor(scrollTop / state.ITEM_HEIGHT) - RENDER_OVERSCAN);
+  const endRow = Math.min(state.visibleList.length, Math.ceil((scrollTop + viewHeight) / state.ITEM_HEIGHT) + RENDER_OVERSCAN);
 
   itemsEl.innerHTML = "";
   foldGutter.innerHTML = "";
 
   for (let row = startRow; row < endRow; row++) {
-    const { item, dataIdx, displayIdx, isParent, isCollapsed, isFilterAncestor } = visibleList[row];
+    const { item, dataIdx, displayIdx, isParent, isCollapsed, isFilterAncestor } = state.visibleList[row];
 
     // Gutter toggle
     if (isParent) {
       const btn = document.createElement("button");
       btn.className = "gutter-toggle";
-      btn.style.top = (row * ITEM_HEIGHT) + "px";
+      btn.style.top = (row * state.ITEM_HEIGHT) + "px";
       btn.textContent = isCollapsed ? "\u25b6" : "\u25bc";
       btn.title = isCollapsed ? "Expand (Ctrl+.)" : "Collapse (Ctrl+.)";
       btn.addEventListener("click", () => toggleCollapse(item.id));
@@ -562,7 +580,7 @@ function renderViewport() {
     li.dataset.depth = item.depth;
     li.dataset.index = dataIdx;
     li.style.position = "absolute";
-    li.style.top = (row * ITEM_HEIGHT) + "px";
+    li.style.top = (row * state.ITEM_HEIGHT) + "px";
     li.style.left = "0";
     li.style.right = "0";
 
@@ -603,75 +621,12 @@ function renderViewport() {
     } else {
       li.append(leftGroup, createDeleteButton(item), tagsContainer, badge);
     }
-    if (reorderItemId) li.classList.toggle("drag-source", reorderBlockIds.has(item.id));
+    if (state.reorderItemId) li.classList.toggle("drag-source", state.reorderBlockIds.has(item.id));
     itemsEl.appendChild(li);
   }
 
-  if (reorderItemId) renderReorderDropZones(startRow, endRow);
-  if (addModeItemId) renderAddDropZones();
-}
-
-// Wire up scroll-based viewport rendering
-let _suppressScrollRender = false;
-document.getElementById("items-container").addEventListener("scroll", () => {
-  if (_suppressScrollRender) return;
-  if (visibleList.length > 0) renderViewport();
-});
-
-// Tooltip for truncated item text and date tag values (desktop only)
-if (!_isMobile) {
-  const tooltip = document.getElementById("item-tooltip");
-  const itemsContainer = document.getElementById("items-container");
-
-  itemsContainer.addEventListener("mouseover", (e) => {
-    // Completion timestamp on checked-item checkbox
-    const cb = e.target.closest('.item input[type="checkbox"]');
-    if (cb && cb.checked) {
-      const itemEl = cb.closest(".item");
-      const id = itemEl?.dataset?.id;
-      const it = id && currentItems.find((x) => x.id === id);
-      if (it && it.completed) {
-        const friendly = friendlyDate(it.completed) ?? new Date(it.completed).toLocaleString();
-        tooltip.textContent = `Completed ${friendly}`;
-        tooltip.classList.remove("hidden");
-        const rect = cb.getBoundingClientRect();
-        tooltip.style.left = rect.left + "px";
-        tooltip.style.top = (rect.bottom + 2) + "px";
-        return;
-      }
-    }
-    // Date tag bubble tooltip
-    const bubble = e.target.closest(".tag-bubble");
-    if (bubble && bubble.dataset.rawDate) {
-      tooltip.textContent = bubble.dataset.rawDate;
-      tooltip.classList.remove("hidden");
-      const rect = bubble.getBoundingClientRect();
-      tooltip.style.left = rect.left + "px";
-      tooltip.style.top = (rect.bottom + 2) + "px";
-      return;
-    }
-    // Truncated item text tooltip
-    const txt = e.target.closest(".item-text");
-    if (!txt || txt.scrollWidth <= txt.clientWidth) {
-      tooltip.classList.add("hidden");
-      return;
-    }
-    tooltip.textContent = txt.value ?? txt.textContent;
-    tooltip.classList.remove("hidden");
-    const rect = txt.getBoundingClientRect();
-    tooltip.style.left = rect.left + "px";
-    tooltip.style.top = (rect.bottom + 2) + "px";
-  });
-
-  itemsContainer.addEventListener("mouseout", (e) => {
-    if (
-      e.target.closest(".item-text") ||
-      e.target.closest(".tag-bubble") ||
-      e.target.closest('.item input[type="checkbox"]')
-    ) {
-      tooltip.classList.add("hidden");
-    }
-  });
+  if (state.reorderItemId) renderReorderDropZones(startRow, endRow);
+  if (state.addModeItemId) renderAddDropZones();
 }
 
 function updateCollapseBar(maxDepth) {
@@ -695,8 +650,8 @@ function updateCollapseBar(maxDepth) {
     btn.addEventListener("click", () => {
       // Check if all parents at this depth are already collapsed
       let allCollapsed = true;
-      for (let i = 0; i < currentItems.length; i++) {
-        if (currentItems[i].depth === d && hasChildren(i) && !collapsedIds.has(currentItems[i].id)) {
+      for (let i = 0; i < state.currentItems.length; i++) {
+        if (state.currentItems[i].depth === d && hasChildren(i) && !collapsedIds.has(state.currentItems[i].id)) {
           allCollapsed = false;
           break;
         }
@@ -723,3 +678,71 @@ function updateCollapseBar(maxDepth) {
   collapseBar.appendChild(btnAll);
 }
 
+// Startup wiring. Called once from main.js after every module has loaded, in
+// the order main.js lists the modules. Top-level code in this file only
+// declares things; anything that has to *run* at startup belongs in here.
+export function init() {
+  state.ITEM_HEIGHT = getItemHeight();
+
+  // Wire up scroll-based viewport rendering
+  document.getElementById("items-container").addEventListener("scroll", () => {
+    if (state._suppressScrollRender) return;
+    if (state.visibleList.length > 0) renderViewport();
+  });
+
+  // Tooltip for truncated item text and date tag values (desktop only)
+  if (!_isMobile) {
+    const tooltip = document.getElementById("item-tooltip");
+    const itemsContainer = document.getElementById("items-container");
+
+    itemsContainer.addEventListener("mouseover", (e) => {
+      // Completion timestamp on checked-item checkbox
+      const cb = e.target.closest('.item input[type="checkbox"]');
+      if (cb && cb.checked) {
+        const itemEl = cb.closest(".item");
+        const id = itemEl?.dataset?.id;
+        const it = id && state.currentItems.find((x) => x.id === id);
+        if (it && it.completed) {
+          const friendly = friendlyDate(it.completed) ?? new Date(it.completed).toLocaleString();
+          tooltip.textContent = `Completed ${friendly}`;
+          tooltip.classList.remove("hidden");
+          const rect = cb.getBoundingClientRect();
+          tooltip.style.left = rect.left + "px";
+          tooltip.style.top = (rect.bottom + 2) + "px";
+          return;
+        }
+      }
+      // Date tag bubble tooltip
+      const bubble = e.target.closest(".tag-bubble");
+      if (bubble && bubble.dataset.rawDate) {
+        tooltip.textContent = bubble.dataset.rawDate;
+        tooltip.classList.remove("hidden");
+        const rect = bubble.getBoundingClientRect();
+        tooltip.style.left = rect.left + "px";
+        tooltip.style.top = (rect.bottom + 2) + "px";
+        return;
+      }
+      // Truncated item text tooltip
+      const txt = e.target.closest(".item-text");
+      if (!txt || txt.scrollWidth <= txt.clientWidth) {
+        tooltip.classList.add("hidden");
+        return;
+      }
+      tooltip.textContent = txt.value ?? txt.textContent;
+      tooltip.classList.remove("hidden");
+      const rect = txt.getBoundingClientRect();
+      tooltip.style.left = rect.left + "px";
+      tooltip.style.top = (rect.bottom + 2) + "px";
+    });
+
+    itemsContainer.addEventListener("mouseout", (e) => {
+      if (
+        e.target.closest(".item-text") ||
+        e.target.closest(".tag-bubble") ||
+        e.target.closest('.item input[type="checkbox"]')
+      ) {
+        tooltip.classList.add("hidden");
+      }
+    });
+  }
+}

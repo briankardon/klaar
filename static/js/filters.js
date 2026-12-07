@@ -1,9 +1,16 @@
+import { selectedIds, state, tagFilters, textFilters } from "./state.js";
+import { filterBar, friendlyDate, itemHasTag, itemTagValue, searchInput } from "./core.js";
+import { applySelectionStyles } from "./selection.js";
+import { renderItems, scrollToItem } from "./items.js";
+import { renderTagPane } from "./tags.js";
+import { markActiveViewDirty } from "./views.js";
+
 // -------------------------------------------------------------------
 // Search / Filtering
 // -------------------------------------------------------------------
 
-function hasActiveFilters() {
-  return textFilters.length > 0 || tagFilters.length > 0 || !(showActive && showDone) || dateFilterActive;
+export function hasActiveFilters() {
+  return textFilters.length > 0 || tagFilters.length > 0 || !(state.showActive && state.showDone) || state.dateFilterActive;
 }
 
 function itemHasDateTag(item) {
@@ -37,9 +44,9 @@ function matchesCondition(itemValue, condition) {
 
 function itemMatchesFilters(item) {
   if (selectedIds.has(item.id)) return true;
-  if (item.done && !showDone) return false;
-  if (!item.done && !showActive) return false;
-  if (dateFilterActive && !itemHasDateTag(item)) return false;
+  if (item.done && !state.showDone) return false;
+  if (!item.done && !state.showActive) return false;
+  if (state.dateFilterActive && !itemHasDateTag(item)) return false;
   for (const f of textFilters) {
     if (!f.regex.test(item.text)) return false;
   }
@@ -59,24 +66,24 @@ function itemMatchesFilters(item) {
   return true;
 }
 
-function computeFilterVisibility() {
+export function computeFilterVisibility() {
   // Returns a Map of index -> "match" | "ancestor" | "hidden"
   const vis = new Map();
   if (!hasActiveFilters()) return vis;
 
   // First pass: mark matches
-  for (let i = 0; i < currentItems.length; i++) {
-    vis.set(i, itemMatchesFilters(currentItems[i]) ? "match" : "hidden");
+  for (let i = 0; i < state.currentItems.length; i++) {
+    vis.set(i, itemMatchesFilters(state.currentItems[i]) ? "match" : "hidden");
   }
   // Second pass: mark ancestors of matches as visible
-  for (let i = 0; i < currentItems.length; i++) {
+  for (let i = 0; i < state.currentItems.length; i++) {
     if (vis.get(i) !== "match") continue;
     // Walk backwards to find ancestors
-    let targetDepth = currentItems[i].depth;
+    let targetDepth = state.currentItems[i].depth;
     for (let j = i - 1; j >= 0 && targetDepth > 0; j--) {
-      if (currentItems[j].depth < targetDepth) {
+      if (state.currentItems[j].depth < targetDepth) {
         if (vis.get(j) === "hidden") vis.set(j, "ancestor");
-        targetDepth = currentItems[j].depth;
+        targetDepth = state.currentItems[j].depth;
       }
     }
   }
@@ -93,28 +100,28 @@ function earliestDateTagValue(item) {
   return earliest;
 }
 
-function getSortedItems() {
-  if (!currentSort) return currentItems;
+export function getSortedItems() {
+  if (!state.currentSort) return state.currentItems;
 
   // Group items into blocks: each item at a given depth with all deeper items following it
   const blocks = [];
   let i = 0;
-  while (i < currentItems.length) {
-    const blockDepth = currentItems[i].depth;
-    const block = [currentItems[i]];
+  while (i < state.currentItems.length) {
+    const blockDepth = state.currentItems[i].depth;
+    const block = [state.currentItems[i]];
     i++;
-    while (i < currentItems.length && currentItems[i].depth > blockDepth) {
-      block.push(currentItems[i]);
+    while (i < state.currentItems.length && state.currentItems[i].depth > blockDepth) {
+      block.push(state.currentItems[i]);
       i++;
     }
     blocks.push(block);
   }
 
-  const { direction } = currentSort;
+  const { direction } = state.currentSort;
   const valueFor =
-    currentSort.type === "date" ? (item) => earliestDateTagValue(item)
-    : currentSort.type === "done" ? (item) => (item.done ? 1 : 0)
-    : (item) => itemTagValue(item, currentSort.tagId);
+    state.currentSort.type === "date" ? (item) => earliestDateTagValue(item)
+    : state.currentSort.type === "done" ? (item) => (item.done ? 1 : 0)
+    : (item) => itemTagValue(item, state.currentSort.tagId);
 
   // Sort blocks by the lead item's sort value
   blocks.sort((a, b) => {
@@ -131,24 +138,24 @@ function getSortedItems() {
   return blocks.flat();
 }
 
-function toggleSort(tagId) {
+export function toggleSort(tagId) {
   // User made a deliberate sort choice — drop any stash so toggling the
   // date filter off won't revert away from their pick.
-  _stashedSort = null;
-  if (!currentSort || currentSort.tagId !== tagId) {
-    currentSort = { tagId, direction: "asc" };
-  } else if (currentSort.direction === "asc") {
-    currentSort = { tagId, direction: "desc" };
+  state._stashedSort = null;
+  if (!state.currentSort || state.currentSort.tagId !== tagId) {
+    state.currentSort = { tagId, direction: "asc" };
+  } else if (state.currentSort.direction === "asc") {
+    state.currentSort = { tagId, direction: "desc" };
   } else {
-    currentSort = null;
+    state.currentSort = null;
   }
   markActiveViewDirty();
   renderItems();
   renderTagPane();
-  scrollToItem(lastSelectedId);
+  scrollToItem(state.lastSelectedId);
 }
 
-function renderFilterBar() {
+export function renderFilterBar() {
   filterBar.innerHTML = "";
   if (!hasActiveFilters()) {
     filterBar.classList.add("hidden");
@@ -172,14 +179,14 @@ function renderFilterBar() {
       markActiveViewDirty();
       renderFilterBar();
       renderItems();
-      scrollToItem(lastSelectedId);
+      scrollToItem(state.lastSelectedId);
     });
     filterBar.appendChild(bubble);
   }
 
   for (let fi = 0; fi < tagFilters.length; fi++) {
     const { tagId, condition, exclude } = tagFilters[fi];
-    const tagDef = currentTags.find((t) => t.id === tagId);
+    const tagDef = state.currentTags.find((t) => t.id === tagId);
     if (!tagDef) continue;
     const bubble = document.createElement("span");
     bubble.className = "filter-bubble filter-bubble-tag";
@@ -208,7 +215,7 @@ function renderFilterBar() {
       renderFilterBar();
       renderItems();
       renderTagPane();
-      scrollToItem(lastSelectedId);
+      scrollToItem(state.lastSelectedId);
     });
     bubble.addEventListener("click", () => {
       if (clickTimer) clearTimeout(clickTimer);
@@ -218,7 +225,7 @@ function renderFilterBar() {
         markActiveViewDirty();
         renderFilterBar();
         renderItems();
-        scrollToItem(lastSelectedId);
+        scrollToItem(state.lastSelectedId);
       }, 250);
     });
     bubble.addEventListener("dblclick", (e) => {
@@ -243,7 +250,7 @@ function renderFilterBar() {
         markActiveViewDirty();
         renderFilterBar();
         renderItems();
-        scrollToItem(lastSelectedId);
+        scrollToItem(state.lastSelectedId);
       }
       inp.addEventListener("blur", commitFilter);
       inp.addEventListener("keydown", (ke) => {
@@ -256,63 +263,17 @@ function renderFilterBar() {
   }
 }
 
-searchInput.addEventListener("input", () => {
-  const val = searchInput.value.trim();
-  if (!val) {
-    selectedIds.clear();
-    applySelectionStyles();
-    return;
-  }
-  try {
-    const re = new RegExp(val, "i");
-    selectedIds.clear();
-    for (const item of currentItems) {
-      if (re.test(item.text)) selectedIds.add(item.id);
-    }
-    applySelectionStyles();
-  } catch (e) {
-    // Invalid regex in progress, ignore
-  }
-});
-
-searchInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") {
-    e.preventDefault();
-    const val = searchInput.value.trim();
-    if (!val) return;
-    try {
-      const re = new RegExp(val, "i");
-      textFilters.push({ pattern: val, regex: re });
-      markActiveViewDirty();
-      searchInput.value = "";
-      selectedIds.clear();
-      renderFilterBar();
-      renderItems();
-      scrollToItem(lastSelectedId);
-    } catch (err) {
-      // Invalid regex, don't create filter
-    }
-    return;
-  }
-  if (e.key === "Escape") {
-    searchInput.value = "";
-    selectedIds.clear();
-    applySelectionStyles();
-    searchInput.blur();
-  }
-});
-
 // Sync the Active/Done toggle buttons and the completion-sort button to
 // current state. Cheap; safe to call from renderItems.
-function syncCompletionUI() {
+export function syncCompletionUI() {
   const activeBtn = document.querySelector('.comp-btn[data-mode="active"]');
   const doneBtn = document.querySelector('.comp-btn[data-mode="done"]');
-  if (activeBtn) activeBtn.classList.toggle("active", showActive);
-  if (doneBtn) doneBtn.classList.toggle("active", showDone);
+  if (activeBtn) activeBtn.classList.toggle("active", state.showActive);
+  if (doneBtn) doneBtn.classList.toggle("active", state.showDone);
   const sortBtn = document.getElementById("btn-completion-sort");
   if (sortBtn) {
-    const isDoneSort = currentSort && currentSort.type === "done";
-    const dir = isDoneSort ? currentSort.direction : null;
+    const isDoneSort = state.currentSort && state.currentSort.type === "done";
+    const dir = isDoneSort ? state.currentSort.direction : null;
     sortBtn.classList.toggle("active", !!isDoneSort);
     sortBtn.textContent = dir === "asc" ? "✓▲" : dir === "desc" ? "✓▼" : "✓↕";
     sortBtn.title = dir === "asc" ? "Completed items last (click to flip)"
@@ -321,63 +282,113 @@ function syncCompletionUI() {
   }
 }
 
-document.querySelectorAll(".comp-btn").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    const mode = btn.dataset.mode;
-    if (mode === "active") showActive = !showActive;
-    else if (mode === "done") showDone = !showDone;
-    // Never allow "nothing shows" via clicks — flip the opposing toggle on.
-    if (!showActive && !showDone) {
-      if (mode === "active") showDone = true;
-      else showActive = true;
-    }
-    markActiveViewDirty();
-    syncCompletionUI();
-    renderItems();
-    scrollToItem(lastSelectedId);
-  });
-});
-
-document.getElementById("btn-completion-sort").addEventListener("click", () => {
-  // Cycle: off → completed-last (asc) → completed-first (desc) → off.
-  // Mutually exclusive with tag/date sorts, matching the single-sort model.
-  _stashedSort = null;
-  if (!currentSort || currentSort.type !== "done") {
-    currentSort = { type: "done", direction: "asc" };
-  } else if (currentSort.direction === "asc") {
-    currentSort = { type: "done", direction: "desc" };
-  } else {
-    currentSort = null;
-  }
-  markActiveViewDirty();
-  syncCompletionUI();
-  renderItems();
-  renderTagPane();
-  scrollToItem(lastSelectedId);
-});
-
-document.getElementById("btn-date-filter").addEventListener("click", () => {
-  dateFilterActive = !dateFilterActive;
-  document.getElementById("btn-date-filter").classList.toggle("active", dateFilterActive);
-  if (dateFilterActive) {
-    _stashedSort = currentSort;
-    currentSort = { type: "date", direction: "asc" };
-  } else {
-    currentSort = _stashedSort;
-    _stashedSort = null;
-  }
-  markActiveViewDirty();
-  renderItems();
-  renderTagPane();
-  scrollToItem(lastSelectedId);
-});
-
-function toggleTagFilter(tagId) {
+export function toggleTagFilter(tagId) {
   tagFilters.push({ tagId, condition: null, exclude: false });
   markActiveViewDirty();
   renderFilterBar();
   renderItems();
   renderTagPane();
-  scrollToItem(lastSelectedId);
+  scrollToItem(state.lastSelectedId);
 }
 
+// Startup wiring. Called once from main.js after every module has loaded, in
+// the order main.js lists the modules. Top-level code in this file only
+// declares things; anything that has to *run* at startup belongs in here.
+export function init() {
+  searchInput.addEventListener("input", () => {
+    const val = searchInput.value.trim();
+    if (!val) {
+      selectedIds.clear();
+      applySelectionStyles();
+      return;
+    }
+    try {
+      const re = new RegExp(val, "i");
+      selectedIds.clear();
+      for (const item of state.currentItems) {
+        if (re.test(item.text)) selectedIds.add(item.id);
+      }
+      applySelectionStyles();
+    } catch (e) {
+      // Invalid regex in progress, ignore
+    }
+  });
+
+  searchInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      const val = searchInput.value.trim();
+      if (!val) return;
+      try {
+        const re = new RegExp(val, "i");
+        textFilters.push({ pattern: val, regex: re });
+        markActiveViewDirty();
+        searchInput.value = "";
+        selectedIds.clear();
+        renderFilterBar();
+        renderItems();
+        scrollToItem(state.lastSelectedId);
+      } catch (err) {
+        // Invalid regex, don't create filter
+      }
+      return;
+    }
+    if (e.key === "Escape") {
+      searchInput.value = "";
+      selectedIds.clear();
+      applySelectionStyles();
+      searchInput.blur();
+    }
+  });
+
+  document.querySelectorAll(".comp-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mode = btn.dataset.mode;
+      if (mode === "active") state.showActive = !state.showActive;
+      else if (mode === "done") state.showDone = !state.showDone;
+      // Never allow "nothing shows" via clicks — flip the opposing toggle on.
+      if (!state.showActive && !state.showDone) {
+        if (mode === "active") state.showDone = true;
+        else state.showActive = true;
+      }
+      markActiveViewDirty();
+      syncCompletionUI();
+      renderItems();
+      scrollToItem(state.lastSelectedId);
+    });
+  });
+
+  document.getElementById("btn-completion-sort").addEventListener("click", () => {
+    // Cycle: off → completed-last (asc) → completed-first (desc) → off.
+    // Mutually exclusive with tag/date sorts, matching the single-sort model.
+    state._stashedSort = null;
+    if (!state.currentSort || state.currentSort.type !== "done") {
+      state.currentSort = { type: "done", direction: "asc" };
+    } else if (state.currentSort.direction === "asc") {
+      state.currentSort = { type: "done", direction: "desc" };
+    } else {
+      state.currentSort = null;
+    }
+    markActiveViewDirty();
+    syncCompletionUI();
+    renderItems();
+    renderTagPane();
+    scrollToItem(state.lastSelectedId);
+  });
+
+  document.getElementById("btn-date-filter").addEventListener("click", () => {
+    state.dateFilterActive = !state.dateFilterActive;
+    document.getElementById("btn-date-filter").classList.toggle("active", state.dateFilterActive);
+    if (state.dateFilterActive) {
+      state._stashedSort = state.currentSort;
+      state.currentSort = { type: "date", direction: "asc" };
+    } else {
+      state.currentSort = state._stashedSort;
+      state._stashedSort = null;
+    }
+    markActiveViewDirty();
+    renderItems();
+    renderTagPane();
+    scrollToItem(state.lastSelectedId);
+  });
+}

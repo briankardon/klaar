@@ -1,17 +1,24 @@
+import { hiddenTagIds, state, tagFilters, textFilters } from "./state.js";
+import { api, searchInput } from "./core.js";
+import { onViewMouseDown } from "./lists.js";
+import { renderItems, scrollToItem } from "./items.js";
+import { renderFilterBar, syncCompletionUI } from "./filters.js";
+import { renderTagPane } from "./tags.js";
+
 // -------------------------------------------------------------------
 // Views
 // -------------------------------------------------------------------
 
-const viewListEl = document.getElementById("view-list");
+export const viewListEl = document.getElementById("view-list");
 const btnSaveView = document.getElementById("btn-save-view");
 
-function markActiveViewDirty() {
+export function markActiveViewDirty() {
   // The user just diverged the live filter/sort state from the active view.
   // Clear the active marker so the views pane reflects reality and a click
   // on the formerly-active view re-applies it instead of toggling off (which
   // would be a no-op the user can't see, requiring a confusing second click).
-  if (activeViewId !== null) {
-    activeViewId = null;
+  if (state.activeViewId !== null) {
+    state.activeViewId = null;
     saveActiveViewToServer();
     renderViewPane();
   }
@@ -21,17 +28,17 @@ function captureViewState() {
   return {
     textFilters: textFilters.map((f) => f.pattern),
     tagFilters: tagFilters.map((f) => ({ tagId: f.tagId, condition: f.condition, exclude: f.exclude || false })),
-    showActive,
-    showDone,
-    dateFilterActive,
-    sort: currentSort ? { ...currentSort } : null,
+    showActive: state.showActive,
+    showDone: state.showDone,
+    dateFilterActive: state.dateFilterActive,
+    sort: state.currentSort ? { ...state.currentSort } : null,
     hiddenTagIds: [...hiddenTagIds],
   };
 }
 
-function applyViewState(view) {
+export function applyViewState(view) {
   // Validate tag references still exist
-  const validTagIds = new Set(currentTags.map((t) => t.id));
+  const validTagIds = new Set(state.currentTags.map((t) => t.id));
 
   textFilters.length = 0;
   for (const pattern of (view.textFilters || [])) {
@@ -50,26 +57,26 @@ function applyViewState(view) {
   // Completion filter: new views store showActive/showDone; migrate old
   // views that stored completionFilter ("all"/"active"/"done").
   if ("showActive" in view || "showDone" in view) {
-    showActive = view.showActive !== false;
-    showDone = view.showDone !== false;
+    state.showActive = view.showActive !== false;
+    state.showDone = view.showDone !== false;
   } else {
     const cf = view.completionFilter || "all";
-    showActive = cf === "all" || cf === "active";
-    showDone = cf === "all" || cf === "done";
+    state.showActive = cf === "all" || cf === "active";
+    state.showDone = cf === "all" || cf === "done";
   }
-  if (!showActive && !showDone) { showActive = true; showDone = true; }
+  if (!state.showActive && !state.showDone) { state.showActive = true; state.showDone = true; }
 
-  dateFilterActive = !!view.dateFilterActive;
-  document.getElementById("btn-date-filter").classList.toggle("active", dateFilterActive);
+  state.dateFilterActive = !!view.dateFilterActive;
+  document.getElementById("btn-date-filter").classList.toggle("active", state.dateFilterActive);
 
   if (view.sort && (view.sort.type === "date" || view.sort.type === "done")) {
-    currentSort = { type: view.sort.type, direction: view.sort.direction || "asc" };
+    state.currentSort = { type: view.sort.type, direction: view.sort.direction || "asc" };
   } else if (view.sort && validTagIds.has(view.sort.tagId)) {
-    currentSort = { tagId: view.sort.tagId, direction: view.sort.direction };
+    state.currentSort = { tagId: view.sort.tagId, direction: view.sort.direction };
   } else {
-    currentSort = null;
+    state.currentSort = null;
   }
-  _stashedSort = null;
+  state._stashedSort = null;
   syncCompletionUI();
 
   hiddenTagIds.clear();
@@ -80,26 +87,26 @@ function applyViewState(view) {
   renderFilterBar();
   renderItems();
   renderTagPane();
-  scrollToItem(lastSelectedId);
+  scrollToItem(state.lastSelectedId);
 }
 
-function saveViewsToServer() {
-  api(`/lists/${currentListId}`, {
+export function saveViewsToServer() {
+  api(`/lists/${state.currentListId}`, {
     method: "PATCH",
-    body: { views: currentViews },
+    body: { views: state.currentViews },
   });
 }
 
 function saveActiveViewToServer() {
-  api(`/lists/${currentListId}`, {
+  api(`/lists/${state.currentListId}`, {
     method: "PATCH",
-    body: { active_view: activeViewId },
+    body: { active_view: state.activeViewId },
   });
 }
 
-function renderViewPane() {
+export function renderViewPane() {
   viewListEl.innerHTML = "";
-  for (const view of currentViews) {
+  for (const view of state.currentViews) {
     const li = document.createElement("li");
     li.className = "view-entry";
     li.dataset.id = view.id;
@@ -107,7 +114,7 @@ function renderViewPane() {
 
     const marker = document.createElement("span");
     marker.className = "view-active-marker";
-    if (activeViewId === view.id) {
+    if (state.activeViewId === view.id) {
       marker.textContent = "\u{1F453}";
       marker.title = "Currently applied";
     }
@@ -134,9 +141,9 @@ function renderViewPane() {
     delBtn.title = "Delete view";
     delBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      currentViews = currentViews.filter((v) => v.id !== view.id);
-      if (activeViewId === view.id) {
-        activeViewId = null;
+      state.currentViews = state.currentViews.filter((v) => v.id !== view.id);
+      if (state.activeViewId === view.id) {
+        state.activeViewId = null;
         saveActiveViewToServer();
       }
       saveViewsToServer();
@@ -148,20 +155,20 @@ function renderViewPane() {
     // Click to apply (delayed to allow double-click)
     let viewClickTimer = null;
     li.addEventListener("click", () => {
-      if (_viewDragged) return;  // a reorder drag just ended; don't apply
+      if (state._viewDragged) return;  // a reorder drag just ended; don't apply
       if (viewClickTimer) clearTimeout(viewClickTimer);
       viewClickTimer = setTimeout(() => {
         viewClickTimer = null;
-        if (activeViewId === view.id) {
+        if (state.activeViewId === view.id) {
           // Toggle off: clear filters and deactivate view
-          activeViewId = null;
+          state.activeViewId = null;
           textFilters.length = 0;
           tagFilters.length = 0;
-          currentSort = null;
-          _stashedSort = null;
-          showActive = true;
-          showDone = true;
-          dateFilterActive = false;
+          state.currentSort = null;
+          state._stashedSort = null;
+          state.showActive = true;
+          state.showDone = true;
+          state.dateFilterActive = false;
           document.getElementById("btn-date-filter").classList.remove("active");
           hiddenTagIds.clear();
           searchInput.value = "";
@@ -170,7 +177,7 @@ function renderViewPane() {
           renderItems();
           renderTagPane();
         } else {
-          activeViewId = view.id;
+          state.activeViewId = view.id;
           applyViewState(view);
         }
         saveActiveViewToServer();
@@ -211,40 +218,44 @@ function renderViewPane() {
   }
 }
 
-btnSaveView.addEventListener("click", () => {
-  // Create new view with inline naming
-  const li = document.createElement("li");
-  li.className = "view-entry";
-  const inp = document.createElement("input");
-  inp.type = "text";
-  inp.className = "list-rename-input";
-  inp.placeholder = "View name\u2026";
-  li.appendChild(inp);
-  viewListEl.insertBefore(li, viewListEl.firstChild);
-  inp.focus();
-  let committed = false;
-  function commit() {
-    if (committed) return;
-    committed = true;
-    const name = inp.value.trim();
-    if (name) {
-      const view = {
-        id: Math.random().toString(36).slice(2, 14),
-        name,
-        ...captureViewState(),
-      };
-      currentViews.push(view);
-      activeViewId = view.id;
-      saveViewsToServer();
-      saveActiveViewToServer();
+// Startup wiring. Called once from main.js after every module has loaded, in
+// the order main.js lists the modules. Top-level code in this file only
+// declares things; anything that has to *run* at startup belongs in here.
+export function init() {
+  btnSaveView.addEventListener("click", () => {
+    // Create new view with inline naming
+    const li = document.createElement("li");
+    li.className = "view-entry";
+    const inp = document.createElement("input");
+    inp.type = "text";
+    inp.className = "list-rename-input";
+    inp.placeholder = "View name\u2026";
+    li.appendChild(inp);
+    viewListEl.insertBefore(li, viewListEl.firstChild);
+    inp.focus();
+    let committed = false;
+    function commit() {
+      if (committed) return;
+      committed = true;
+      const name = inp.value.trim();
+      if (name) {
+        const view = {
+          id: Math.random().toString(36).slice(2, 14),
+          name,
+          ...captureViewState(),
+        };
+        state.currentViews.push(view);
+        state.activeViewId = view.id;
+        saveViewsToServer();
+        saveActiveViewToServer();
+      }
+      renderViewPane();
     }
-    renderViewPane();
-  }
-  inp.addEventListener("blur", commit);
-  inp.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") { e.preventDefault(); inp.blur(); }
-    if (e.key === "Escape") { inp.value = ""; inp.blur(); }
-    e.stopPropagation();
+    inp.addEventListener("blur", commit);
+    inp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); inp.blur(); }
+      if (e.key === "Escape") { inp.value = ""; inp.blur(); }
+      e.stopPropagation();
+    });
   });
-});
-
+}

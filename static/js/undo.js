@@ -1,3 +1,8 @@
+import { state } from "./state.js";
+import { api, mobileQuery } from "./core.js";
+import { renderItems, scrollToItem } from "./items.js";
+import { renderTagPane } from "./tags.js";
+
 // -------------------------------------------------------------------
 // Undo / Redo
 // -------------------------------------------------------------------
@@ -8,11 +13,11 @@ async function flushActiveEdit() {
     const itemEl = active.closest(".item");
     if (itemEl) {
       const itemId = itemEl.dataset.id;
-      const item = currentItems.find((it) => it.id === itemId);
+      const item = state.currentItems.find((it) => it.id === itemId);
       const val = active.value.trim();
       if (item && val !== item.text) {
         item.text = val;
-        await api(`/lists/${currentListId}/items/${itemId}`, {
+        await api(`/lists/${state.currentListId}/items/${itemId}`, {
           method: "PATCH",
           body: { text: val },
         });
@@ -29,7 +34,7 @@ async function flushActiveEdit() {
 function pickUndoRedoScrollTarget(oldItems, newItems) {
   const oldById = new Map(oldItems.map((it) => [it.id, it]));
   const newById = new Map(newItems.map((it) => [it.id, it]));
-  const visibleSet = new Set(visibleList.map((v) => v.item.id));
+  const visibleSet = new Set(state.visibleList.map((v) => v.item.id));
   // 1. Added items (in new, not in old)
   for (const it of newItems) {
     if (!oldById.has(it.id) && visibleSet.has(it.id)) return it.id;
@@ -57,49 +62,53 @@ function pickUndoRedoScrollTarget(oldItems, newItems) {
   return null;
 }
 
-async function performUndo() {
-  if (!currentListId) return;
+export async function performUndo() {
+  if (!state.currentListId) return;
   await flushActiveEdit();
-  const oldItems = currentItems;
-  const data = await api(`/lists/${currentListId}/undo`, { method: "POST" });
+  const oldItems = state.currentItems;
+  const data = await api(`/lists/${state.currentListId}/undo`, { method: "POST" });
   if (data && !data.error) {
-    currentItems = data.items;
-    currentTags = data.tags || [];
+    state.currentItems = data.items;
+    state.currentTags = data.tags || [];
     renderItems();
     renderTagPane();
-    const target = pickUndoRedoScrollTarget(oldItems, currentItems);
+    const target = pickUndoRedoScrollTarget(oldItems, state.currentItems);
     if (target) scrollToItem(target);
   }
 }
 
-async function performRedo() {
-  if (!currentListId) return;
-  const oldItems = currentItems;
-  const data = await api(`/lists/${currentListId}/redo`, { method: "POST" });
+export async function performRedo() {
+  if (!state.currentListId) return;
+  const oldItems = state.currentItems;
+  const data = await api(`/lists/${state.currentListId}/redo`, { method: "POST" });
   if (data && !data.error) {
-    currentItems = data.items;
-    currentTags = data.tags || [];
+    state.currentItems = data.items;
+    state.currentTags = data.tags || [];
     renderItems();
     renderTagPane();
-    const target = pickUndoRedoScrollTarget(oldItems, currentItems);
+    const target = pickUndoRedoScrollTarget(oldItems, state.currentItems);
     if (target) scrollToItem(target);
   }
 }
 
-// Mobile undo/redo buttons + native shake-to-undo interception
-if (mobileQuery.matches) {
-  document.getElementById("btn-undo").addEventListener("click", () => performUndo());
-  document.getElementById("btn-redo").addEventListener("click", () => performRedo());
+// Startup wiring. Called once from main.js after every module has loaded, in
+// the order main.js lists the modules. Top-level code in this file only
+// declares things; anything that has to *run* at startup belongs in here.
+export function init() {
+  // Mobile undo/redo buttons + native shake-to-undo interception
+  if (mobileQuery.matches) {
+    document.getElementById("btn-undo").addEventListener("click", () => performUndo());
+    document.getElementById("btn-redo").addEventListener("click", () => performRedo());
 
-  // Intercept native shake-to-undo when an input is focused
-  document.addEventListener("beforeinput", (e) => {
-    if (e.inputType === "historyUndo") {
-      e.preventDefault();
-      performUndo();
-    } else if (e.inputType === "historyRedo") {
-      e.preventDefault();
-      performRedo();
-    }
-  });
+    // Intercept native shake-to-undo when an input is focused
+    document.addEventListener("beforeinput", (e) => {
+      if (e.inputType === "historyUndo") {
+        e.preventDefault();
+        performUndo();
+      } else if (e.inputType === "historyRedo") {
+        e.preventDefault();
+        performRedo();
+      }
+    });
+  }
 }
-
