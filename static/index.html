@@ -254,6 +254,25 @@
   </div>
 
   <script src="/static/theme.js"></script>
-  <script src="/static/app.js"></script>
+  <!-- Classic scripts sharing one global scope. ORDER MATTERS: code that runs at
+       load time may only call functions from its own or an earlier file.
+       See the file map in README.md. -->
+  <script src="/static/js/core.js"></script>
+  <script src="/static/js/lists.js"></script>
+  <script src="/static/js/selection.js"></script>
+  <script src="/static/js/items.js"></script>
+  <script src="/static/js/mutations.js"></script>
+  <script src="/static/js/filters.js"></script>
+  <script src="/static/js/tags.js"></script>
+  <script src="/static/js/views.js"></script>
+  <script src="/static/js/context-menu.js"></script>
+  <script src="/static/js/keyboard.js"></script>
+  <script src="/static/js/list-menu.js"></script>
+  <script src="/static/js/undo.js"></script>
+  <script src="/static/js/drag.js"></script>
+  <script src="/static/js/mobile.js"></script>
+  <script src="/static/js/shell.js"></script>
+  <script src="/static/js/upcoming.js"></script>
+  <script src="/static/js/init.js"></script>
 </body>
 </html>

@@ -18,6 +18,37 @@ Undo history lives in the worker's memory and list files are updated without
 cross-process locking, so multiple workers would split undo history and could
 lose concurrent edits. Requests within the one process are serialised.
 
+## Frontend layout
+
+The main page's script lives in `static/js/`, as classic `<script>` files
+loaded in the order below (set in `static/index.html`). They share one global
+scope — a top-level `let`/`const`/`function` in any file is visible in all of
+them — so there are no imports. The one rule: code that runs *at load time*
+(outside any function) can only call functions defined in its own file or an
+earlier one.
+
+| File | Contents |
+| --- | --- |
+| `core.js` | Version, mobile debug console, DOM refs, shared state, pane divider, text-width ruler, `api()`, caret and item-tag helpers |
+| `lists.js` | Sidebar list index, list selection/rename/delete, import and export |
+| `selection.js` | Collapse/expand and item selection |
+| `items.js` | Visible-row computation and the virtualised item renderer |
+| `mutations.js` | Optimistic item edits and syncing with the server |
+| `filters.js` | Search, filters, sorting, completion toggles |
+| `tags.js` | Tag pane and applying tags to items |
+| `views.js` | Saved views |
+| `context-menu.js` | Item context menu and its actions |
+| `keyboard.js` | Global keyboard shortcuts |
+| `list-menu.js` | List context menu, API-access and sharing modals |
+| `undo.js` | Undo / redo |
+| `drag.js` | Desktop drag and drop |
+| `mobile.js` | Touch handling, reorder mode, per-item popover, add mode |
+| `shell.js` | Logout, mobile panel toggles, background polling |
+| `upcoming.js` | Cross-list "Upcoming" modal |
+| `init.js` | Startup |
+
+The version number is `KLAAR_VERSION` at the top of `core.js`.
+
 ## Tests
 
 ```
