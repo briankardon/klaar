@@ -13,6 +13,11 @@ python server.py                # dev server on :5000
 In production it's served with gunicorn (e.g. on NearlyFreeSpeech). The key
 must already exist before gunicorn starts — see below.
 
+Run **one** gunicorn worker process (`--workers 1`, as `run-klaar.sh` does).
+Undo history lives in the worker's memory and list files are updated without
+cross-process locking, so multiple workers would split undo history and could
+lose concurrent edits. Requests within the one process are serialised.
+
 ## Tests
 
 ```

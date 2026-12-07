@@ -12,6 +12,7 @@ import struct
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import uuid
 from collections import defaultdict
@@ -19,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
 
-from flask import Flask, abort, jsonify, request, send_from_directory, session
+from flask import Flask, abort, g, jsonify, request, send_from_directory, session
 from flask.sessions import SecureCookieSessionInterface
 from werkzeug.security import generate_password_hash, check_password_hash
 
@@ -229,12 +230,18 @@ def _xor_bytes(a: bytes, b: bytes) -> bytes:
 
 
 def _enc_keystream(enc_key: bytes, nonce: bytes, length: int) -> bytes:
-    out = bytearray()
-    counter = 0
-    while len(out) < length:
-        out += hmac.new(enc_key, nonce + struct.pack(">Q", counter), hashlib.sha256).digest()
-        counter += 1
-    return bytes(out[:length])
+    """HMAC-SHA256(enc_key, nonce || counter) for counter = 0, 1, 2, ...
+    The keyed HMAC state is built once and copied per block, which produces
+    identical bytes to a fresh hmac.new() per block at roughly a third of
+    the cost (this loop dominates the time to load or save a list)."""
+    keyed = hmac.new(enc_key, nonce, hashlib.sha256)
+    pack = struct.Struct(">Q").pack
+    blocks = []
+    for counter in range((length + 31) // 32):
+        h = keyed.copy()
+        h.update(pack(counter))
+        blocks.append(h.digest())
+    return b"".join(blocks)[:length]
 
 
 def _encrypt_bytes(plaintext: bytes) -> bytes:
@@ -267,9 +274,46 @@ def _maybe_decrypt(raw: bytes) -> bytes:
     return raw
 
 
+# Decrypted file contents, keyed by path and validated against the file's
+# (mtime, size) so a file replaced behind our back (restore, manual edit) is
+# re-read. Decryption is by far the most expensive part of serving a request,
+# and clients poll the open list every few seconds. Holds plaintext in
+# memory, which the process necessarily does anyway (as does the key).
+_PLAIN_CACHE_MAX_BYTES = 64 * 1024 * 1024
+_plain_cache: dict[str, tuple[tuple[int, int], bytes]] = {}
+_plain_cache_bytes = 0
+
+
+def _file_sig(path: Path) -> tuple[int, int]:
+    st = os.stat(path)
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _plain_cache_put(path: Path, sig: tuple[int, int], plaintext: bytes) -> None:
+    global _plain_cache_bytes
+    key = str(path)
+    old = _plain_cache.pop(key, None)
+    if old is not None:
+        _plain_cache_bytes -= len(old[1])
+    if _plain_cache_bytes + len(plaintext) > _PLAIN_CACHE_MAX_BYTES:
+        _plain_cache.clear()
+        _plain_cache_bytes = 0
+    if len(plaintext) <= _PLAIN_CACHE_MAX_BYTES:
+        _plain_cache[key] = (sig, plaintext)
+        _plain_cache_bytes += len(plaintext)
+
+
 def _read_data_file(path: Path):
-    """Read + decrypt a list/users JSON file and parse it."""
-    return json.loads(_maybe_decrypt(path.read_bytes()).decode("utf-8"))
+    """Read + decrypt a list/users JSON file and parse it. Always returns a
+    freshly parsed object, so callers are free to mutate it."""
+    sig = _file_sig(path)
+    hit = _plain_cache.get(str(path))
+    if hit is not None and hit[0] == sig:
+        plaintext = hit[1]
+    else:
+        plaintext = _maybe_decrypt(path.read_bytes())
+        _plain_cache_put(path, sig, plaintext)
+    return json.loads(plaintext.decode("utf-8"))
 
 
 def _write_data_file(path: Path, obj) -> None:
@@ -286,6 +330,7 @@ def _write_data_file(path: Path, obj) -> None:
         if os.path.exists(tmp):
             os.unlink(tmp)
         raise
+    _plain_cache_put(path, _file_sig(path), payload)
 
 
 def _migrate_encrypt_at_rest() -> int:
@@ -485,6 +530,31 @@ def _ensure_daily_backup() -> None:
         except OSError:
             pass
     _last_backup_check_day = today
+
+
+# ---------------------------------------------------------------------------
+# Request serialisation
+#
+# Every mutation is a read-modify-write of a whole JSON file, and the undo
+# stacks live in this process's memory. One request at a time keeps that
+# correct under any threaded server (the Flask dev server, gunicorn gthread).
+# It does NOT make multiple worker *processes* safe — run exactly one worker
+# (see run-klaar.sh). Requests are short, so the lock costs nothing in practice.
+# ---------------------------------------------------------------------------
+
+_request_lock = threading.RLock()
+
+
+@app.before_request
+def _serialise_requests():
+    _request_lock.acquire()
+    g.holds_request_lock = True
+
+
+@app.teardown_request
+def _release_request_lock(exc):
+    if g.pop("holds_request_lock", False):
+        _request_lock.release()
 
 
 @app.before_request
