@@ -13,6 +13,16 @@ python server.py                # dev server on :5000
 In production it's served with gunicorn (e.g. on NearlyFreeSpeech). The key
 must already exist before gunicorn starts — see below.
 
+## Tests
+
+```
+pip install -r requirements-dev.txt
+python -m pytest tests
+```
+
+The suite drives the HTTP API through Flask's test client. Each test gets its
+own temporary data directory, so it never reads or writes `./data`.
+
 ## Encryption at rest
 
 List files and `users.json` are stored **encrypted** on disk, so the raw
