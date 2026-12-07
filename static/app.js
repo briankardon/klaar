@@ -1,5 +1,5 @@
 /* Klaar – front-end logic */
-const KLAAR_VERSION = "0.19.3";
+const KLAAR_VERSION = "0.20.0";
 console.log(`Klaar v${KLAAR_VERSION}`);
 
 // On-screen debug log (mobile only — long-press title to toggle)
@@ -1917,6 +1917,61 @@ function focusNewItem(result) {
   });
 }
 
+// --- Desktop "add item" gestures that don't need a focused text input ---
+
+// Guards against a second Enter / double-click landing while the POST for
+// the first is still in flight (selection hasn't moved to the new item yet).
+let _gestureAddPending = false;
+
+async function addItemByGesture(afterId, depth, tags) {
+  if (_gestureAddPending) return;
+  _gestureAddPending = true;
+  try {
+    await addItemAfter(afterId, depth, tags);
+  } finally {
+    _gestureAddPending = false;
+  }
+}
+
+// Enter with exactly one item selected but no text cursor: same result as
+// Enter at the end of that item's text (Shift copies its tags, sans values).
+function addItemAfterSelected(copyTags) {
+  if (selectedIds.size !== 1) return false;
+  const [id] = selectedIds;
+  const item = currentItems.find((it) => it.id === id);
+  if (!item) return false;
+  const tags = copyTags ? item.tags.map((t) => ({ id: t.id, value: null })) : null;
+  addItemByGesture(item.id, item.depth, tags);
+  return true;
+}
+
+// Double-click in the blank area under the last row: append to the list.
+// The new item continues at the last row's depth when that row (plus any
+// collapsed children) really is the tail of the list; otherwise — a sort or
+// filter has put something else at the bottom — it goes in at top level.
+function addItemAtEnd() {
+  let afterId = null;
+  let depth = 0;
+  if (currentItems.length > 0) {
+    afterId = currentItems[currentItems.length - 1].id;
+    const lastRow = visibleList[visibleList.length - 1];
+    if (lastRow && getChildRange(lastRow.dataIdx)[1] === currentItems.length) {
+      depth = lastRow.item.depth;
+    }
+  }
+  addItemByGesture(afterId, depth, null);
+}
+
+document.getElementById("items-container").addEventListener("dblclick", (e) => {
+  if (mobileQuery.matches || !currentListId) return;
+  if (dragState || reorderItemId || addModeItemId) return;
+  if (e.target.closest(".item")) return;
+  if (e.clientY < itemsEl.getBoundingClientRect().bottom) return;
+  e.preventDefault();
+  window.getSelection()?.removeAllRanges();
+  addItemAtEnd();
+});
+
 function toggleDoneSelected() {
   const block = currentItems.filter((it) => selectedIds.has(it.id));
   const allDone = block.every((it) => it.done);
@@ -3679,6 +3734,20 @@ document.addEventListener("keydown", (e) => {
       && !document.activeElement?.classList?.contains("item-text")) {
     e.preventDefault();
     growSelectionByArrow(e.key === "ArrowUp" ? -1 : 1);
+    return;
+  }
+
+  // Enter / Shift+Enter — new item below the single selected item when it's
+  // selected without a text cursor (e.g. clicked on the row's blank area, or
+  // Escape'd out of editing). With a cursor, the input's own keydown handles
+  // it; with keyboard focus on anything else (button, search box, tag value)
+  // Enter belongs to that control.
+  if (e.key === "Enter" && !e.ctrlKey && !e.altKey && !e.metaKey
+      && !e.repeat && !e.defaultPrevented && !mobileQuery.matches
+      && (!document.activeElement || document.activeElement === document.body)
+      && !document.querySelector(".modal-overlay:not(.hidden)")
+      && ctxMenu.classList.contains("hidden")) {
+    if (addItemAfterSelected(e.shiftKey)) e.preventDefault();
     return;
   }
 
