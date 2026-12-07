@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
 
-from flask import Flask, jsonify, request, send_from_directory, session
+from flask import Flask, abort, jsonify, request, send_from_directory, session
 from flask.sessions import SecureCookieSessionInterface
 from werkzeug.security import generate_password_hash, check_password_hash
 
@@ -60,6 +60,116 @@ class _KlaarSessionInterface(SecureCookieSessionInterface):
 
 
 app.session_interface = _KlaarSessionInterface()
+
+# Largest legitimate request is a pasted-text import; this is far above it.
+app.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024
+
+
+# ---------------------------------------------------------------------------
+# Request validation
+#
+# Handlers pull every client-supplied value through one of these helpers, so
+# a wrong type is a 400 with a JSON error rather than an unhandled exception
+# (500) part-way through a mutation — or worse, junk persisted into a list
+# file where it breaks later readers.
+# ---------------------------------------------------------------------------
+
+def _bad(message: str):
+    abort(400, description=message)
+
+
+@app.errorhandler(400)
+def _bad_request(e):
+    return jsonify({"error": e.description or "bad request"}), 400
+
+
+@app.errorhandler(413)
+def _too_large(e):
+    return jsonify({"error": "request too large"}), 413
+
+
+def _body() -> dict:
+    """The request body as a JSON object. Content-Type is not required to be
+    application/json (API-token clients often omit it); CSRF is handled by
+    the SameSite session cookie instead."""
+    data = request.get_json(force=True, silent=True)
+    if not isinstance(data, dict):
+        _bad("request body must be a JSON object")
+    return data
+
+
+def _str(body: dict, key: str, default: str = "", max_len: int | None = None) -> str:
+    v = body.get(key, default)
+    if not isinstance(v, str):
+        _bad(f"{key} must be a string")
+    return v if max_len is None else v[:max_len]
+
+
+def _int(body: dict, key: str, default: int = 0) -> int:
+    v = body.get(key, default)
+    if isinstance(v, bool) or not isinstance(v, int):
+        _bad(f"{key} must be an integer")
+    return v
+
+
+def _id_list(body: dict, key: str) -> list[str]:
+    v = body.get(key, [])
+    if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+        _bad(f"{key} must be a list of ids")
+    return v
+
+
+def _dict_list(body: dict, key: str) -> list[dict]:
+    v = body.get(key, [])
+    if not isinstance(v, list) or not all(isinstance(x, dict) for x in v):
+        _bad(f"{key} must be a list of objects")
+    return v
+
+
+_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
+MAX_TEXT_LENGTH = 1000
+MAX_VIEWS_BYTES = 256 * 1024
+
+
+def _clean_color(v) -> str:
+    if not isinstance(v, str) or not _COLOR_RE.match(v):
+        _bad("color must be a hex colour like #3498db")
+    return v
+
+
+def _clean_item_tags(raw) -> list[dict]:
+    """Normalise an item's tag references to [{id, value}]. Checks shape, not
+    membership: a reference to a tag the list doesn't define is harmless (the
+    UI skips it) and can legitimately occur mid-undo or mid-move."""
+    if not isinstance(raw, list):
+        _bad("tags must be a list")
+    out = []
+    for t in raw:
+        if isinstance(t, str):
+            t = {"id": t}
+        if not isinstance(t, dict) or not isinstance(t.get("id"), str) or not 0 < len(t["id"]) <= 64:
+            _bad("each tag must be an object with an id")
+        value = t.get("value")
+        if isinstance(value, bool) or not (value is None or isinstance(value, (str, int, float))):
+            _bad("tag value must be text, a number or null")
+        if isinstance(value, str):
+            value = value[:MAX_TEXT_LENGTH]
+        out.append({"id": t["id"], "value": value})
+    return out
+
+
+def _clean_views(raw) -> list[dict]:
+    """Saved views are opaque UI state owned by the frontend; enforce only
+    what the server and other clients rely on: a list of objects with a
+    string id and name, bounded in size."""
+    if not isinstance(raw, list) or not all(isinstance(v, dict) for v in raw):
+        _bad("views must be a list of objects")
+    for v in raw:
+        if not isinstance(v.get("id"), str) or not isinstance(v.get("name", ""), str):
+            _bad("each view needs a string id and name")
+    if len(json.dumps(raw)) > MAX_VIEWS_BYTES:
+        _bad("views too large")
+    return raw
 
 # ---------------------------------------------------------------------------
 # At-rest encryption of list / user data files
@@ -309,6 +419,7 @@ def _gen_key_file() -> None:
 UNDO_LIMIT = 50
 MIN_PASSWORD_LENGTH = 10  # applies when a password is set; existing ones keep working
 MAX_DEPTH = 20
+MAX_USERNAME_LENGTH = 64
 _undo_stacks: dict[str, list] = defaultdict(list)
 _redo_stacks: dict[str, list] = defaultdict(list)
 
@@ -316,8 +427,8 @@ _redo_stacks: dict[str, list] = defaultdict(list)
 _SAFE_ID = re.compile(r"^[a-f0-9]{1,24}$")
 
 
-def _valid_id(id_str: str) -> bool:
-    return bool(_SAFE_ID.match(id_str))
+def _valid_id(id_str) -> bool:
+    return isinstance(id_str, str) and bool(_SAFE_ID.match(id_str))
 
 
 # ---------------------------------------------------------------------------
@@ -617,8 +728,8 @@ def _ensure_contacts(user: dict) -> None:
 def _load_contact_pair(user: dict):
     """Load users list and resolve me + target for contact request operations.
     Returns (users, me, target, error_response)."""
-    body = request.get_json(force=True)
-    target_id = body.get("user_id", "")
+    body = _body()
+    target_id = _str(body, "user_id")
     users = _load_users()
     me = next((u for u in users if u["id"] == user["id"]), None)
     target = next((u for u in users if u["id"] == target_id), None)
@@ -659,7 +770,7 @@ def _next_tag_color(data: dict) -> str:
 
 def _apply_item_fields(item: dict, fields: dict) -> None:
     if "text" in fields:
-        item["text"] = str(fields["text"])[:1000]
+        item["text"] = _str(fields, "text", max_len=MAX_TEXT_LENGTH)
     if "done" in fields:
         was_done = item["done"]
         item["done"] = bool(fields["done"])
@@ -668,9 +779,9 @@ def _apply_item_fields(item: dict, fields: dict) -> None:
         elif not item["done"] and was_done:
             item["completed"] = None
     if "depth" in fields:
-        item["depth"] = max(0, min(MAX_DEPTH, int(fields["depth"])))
+        item["depth"] = max(0, min(MAX_DEPTH, _int(fields, "depth")))
     if "tags" in fields:
-        item["tags"] = fields["tags"]
+        item["tags"] = _clean_item_tags(fields["tags"])
 
 
 def _can_access(data: dict, user: dict) -> bool:
@@ -747,6 +858,10 @@ def _bearer_token() -> str | None:
     return tok or None
 
 
+def _token_matches(expected: str, presented: str) -> bool:
+    return secrets.compare_digest(expected.encode("utf-8"), presented.encode("utf-8"))
+
+
 def _check_list_token(data: dict) -> bool:
     """If the request carries a valid list API token for this list, mark it
     used (in-memory; caller persists) and return True."""
@@ -756,7 +871,7 @@ def _check_list_token(data: dict) -> bool:
     presented = _bearer_token()
     if not presented:
         return False
-    if not secrets.compare_digest(expected, presented):
+    if not _token_matches(expected, presented):
         return False
     data["api_token_last_used_at"] = _now()
     return True
@@ -808,7 +923,7 @@ def _authorize_list_read(list_id: str):
         return None, (jsonify({"error": "not found"}), 404)
     expected = data.get("api_token")
     presented = _bearer_token()
-    if expected and presented and secrets.compare_digest(expected, presented):
+    if expected and presented and _token_matches(expected, presented):
         return data, None
     user = _current_user()
     if not user:
@@ -866,10 +981,10 @@ def setup():
     """Create the first (admin) user."""
     if _has_setup_completed():
         return jsonify({"error": "already set up"}), 400
-    body = request.get_json(force=True)
-    username = body.get("username", "").strip()
-    password = body.get("password", "")
-    display = body.get("display_name", "").strip() or username
+    body = _body()
+    username = _str(body, "username", max_len=MAX_USERNAME_LENGTH).strip()
+    password = _str(body, "password")
+    display = _str(body, "display_name", max_len=200).strip() or username
     if not username or not password:
         return jsonify({"error": "username and password required"}), 400
     if len(password) < MIN_PASSWORD_LENGTH:
@@ -926,14 +1041,16 @@ def _valid_email(s: str) -> bool:
 
 @app.post("/api/register")
 def register():
-    body = request.get_json(force=True)
+    body = _body()
     invite = body.get("invite_token")
+    if invite is not None and not isinstance(invite, str):
+        _bad("invite_token must be a string")
     if not _registration_is_open(invite):
         return jsonify({"error": "registration is closed"}), 403
-    username = body.get("username", "").strip()
-    password = body.get("password", "")
-    display = body.get("display_name", "").strip() or username
-    email = body.get("email", "").strip()
+    username = _str(body, "username", max_len=MAX_USERNAME_LENGTH).strip()
+    password = _str(body, "password")
+    display = _str(body, "display_name", max_len=200).strip() or username
+    email = _str(body, "email", max_len=254).strip()
     if not username or not password:
         return jsonify({"error": "username and password required"}), 400
     if not _valid_email(email):
@@ -1016,7 +1133,7 @@ def create_invite():
     user = _current_user()
     if not user.get("admin"):
         return jsonify({"error": "forbidden"}), 403
-    body = request.get_json(force=True) or {}
+    body = _body()
     label = str(body.get("label", "")).strip()[:100]
     token = secrets.token_urlsafe(12)
     path = _invite_marker_path(token)
@@ -1046,11 +1163,9 @@ def delete_invite(token: str):
 
 @app.post("/api/login")
 def login():
-    body = request.get_json(force=True)
-    username = body.get("username", "")
-    password = body.get("password", "")
-    if not isinstance(username, str) or not isinstance(password, str):
-        return jsonify({"error": "invalid credentials"}), 401
+    body = _body()
+    username = _str(body, "username")
+    password = _str(body, "password")
     wait = _login_retry_after(username)
     if wait:
         minutes = max(1, round(wait / 60))
@@ -1109,7 +1224,7 @@ def list_users():
 def update_me():
     """Update own profile: display_name and/or password."""
     user = _current_user()
-    body = request.get_json(force=True)
+    body = _body()
     users = _load_users()
     u = next((u for u in users if u["id"] == user["id"]), None)
     if u is None:
@@ -1128,10 +1243,10 @@ def update_me():
 
     password_changed = False
     if "new_password" in body:
-        current_pw = body.get("current_password", "")
+        current_pw = _str(body, "current_password")
         if not check_password_hash(u["password_hash"], current_pw):
             return jsonify({"error": "current password is incorrect"}), 403
-        new_pw = body["new_password"]
+        new_pw = _str(body, "new_password")
         if len(new_pw) < MIN_PASSWORD_LENGTH:
             return jsonify({"error": f"password must be at least {MIN_PASSWORD_LENGTH} characters"}), 400
         u["password_hash"] = generate_password_hash(new_pw)
@@ -1140,7 +1255,7 @@ def update_me():
         password_changed = True
 
     if "list_order" in body:
-        u["list_order"] = body["list_order"]
+        u["list_order"] = [lid for lid in _id_list(body, "list_order") if _valid_id(lid)]
 
     _save_users(users)
     if password_changed:
@@ -1159,8 +1274,8 @@ def update_me():
 def delete_me():
     """Delete own account. Requires password confirmation."""
     user = _current_user()
-    body = request.get_json(force=True)
-    password = body.get("password", "")
+    body = _body()
+    password = _str(body, "password")
     users = _load_users()
     u = next((u for u in users if u["id"] == user["id"]), None)
     if u is None:
@@ -1206,7 +1321,7 @@ def admin_update_user(user_id: str):
     target = next((u for u in users if u["id"] == user_id), None)
     if target is None:
         return jsonify({"error": "user not found"}), 404
-    body = request.get_json(force=True)
+    body = _body()
 
     if "display_name" in body:
         dn = str(body["display_name"]).strip()[:200]
@@ -1220,7 +1335,7 @@ def admin_update_user(user_id: str):
     if "admin" in body:
         target["admin"] = bool(body["admin"])
     if "password" in body:
-        pw = body["password"]
+        pw = _str(body, "password")
         if len(pw) < MIN_PASSWORD_LENGTH:
             return jsonify({"error": f"password must be at least {MIN_PASSWORD_LENGTH} characters"}), 400
         target["password_hash"] = generate_password_hash(pw)
@@ -1245,11 +1360,11 @@ def create_user():
     user = _current_user()
     if not user.get("admin"):
         return jsonify({"error": "admin required"}), 403
-    body = request.get_json(force=True)
-    username = body.get("username", "").strip()
-    password = body.get("password", "")
-    display = body.get("display_name", "").strip() or username
-    email = body.get("email", "").strip()
+    body = _body()
+    username = _str(body, "username", max_len=MAX_USERNAME_LENGTH).strip()
+    password = _str(body, "password")
+    display = _str(body, "display_name", max_len=200).strip() or username
+    email = _str(body, "email", max_len=254).strip()
     if not username or not password:
         return jsonify({"error": "username and password required"}), 400
     if email and not _valid_email(email):
@@ -1314,8 +1429,8 @@ def get_contacts():
 def send_contact_request():
     """Send a contact request by username."""
     user = _current_user()
-    body = request.get_json(force=True)
-    username = body.get("username", "").strip()
+    body = _body()
+    username = _str(body, "username").strip()
     if not username:
         return jsonify({"error": "username is required"}), 400
 
@@ -1465,8 +1580,8 @@ def get_lists():
 @_require_auth
 def create_list():
     user = _current_user()
-    body = request.get_json(force=True)
-    name = str(body.get("name", "Untitled")).strip()[:200] or "Untitled"
+    body = _body()
+    name = _str(body, "name", "Untitled", max_len=200).strip() or "Untitled"
     data = {
         "id": uuid.uuid4().hex[:12],
         "name": name,
@@ -1505,17 +1620,19 @@ def update_list(list_id: str):
     user = _current_user()
     if not _can_write(data, user):
         return jsonify({"error": "forbidden"}), 403
-    body = request.get_json(force=True)
+    body = _body()
     if "name" in body:
-        data["name"] = str(body["name"]).strip()[:200] or data["name"]
+        data["name"] = _str(body, "name", max_len=200).strip() or data["name"]
     if "shared_with" in body and (data["owner"] == user["id"] or user.get("admin")):
         cleaned = _clean_shared_with(body["shared_with"])
         if cleaned is None:
             return jsonify({"error": "invalid shared_with"}), 400
         data["shared_with"] = cleaned
     if "views" in body:
-        data["views"] = body["views"]
+        data["views"] = _clean_views(body["views"])
     if "active_view" in body:
+        if body["active_view"] is not None and not isinstance(body["active_view"], str):
+            _bad("active_view must be a view id or null")
         data["active_view"] = body["active_view"]
     _save_list(data)
     return jsonify(_list_for_response(data))
@@ -1591,12 +1708,12 @@ def add_item(list_id: str):
     data, snap, err = _authorize_list_write(list_id)
     if err:
         return err
-    body = request.get_json(force=True)
-    text = str(body.get("text", "")).strip()[:1000]
-    depth = max(0, min(MAX_DEPTH, int(body.get("depth", 0))))
+    body = _body()
+    text = _str(body, "text", max_len=MAX_TEXT_LENGTH).strip()
+    depth = max(0, min(MAX_DEPTH, _int(body, "depth")))
     item = _new_item(text, depth)
-    if "tags" in body and isinstance(body["tags"], list):
-        item["tags"] = body["tags"]
+    if body.get("tags") is not None:
+        item["tags"] = _clean_item_tags(body["tags"])
     after_id = body.get("after_id")
     before_id = body.get("before_id")
     if before_id and _valid_id(before_id):
@@ -1635,7 +1752,7 @@ def update_item(list_id: str, item_id: str):
     item = _find_item(data["items"], item_id)
     if item is None:
         return jsonify({"error": "item not found"}), 404
-    body = request.get_json(force=True)
+    body = _body()
     if perm == "check":
         # Only allow toggling done status
         if set(body.keys()) - {"done"}:
@@ -1660,13 +1777,13 @@ def bulk_update_items(list_id: str):
         perm = _get_permission(data, user)
         if perm == "none" or perm == "view":
             return jsonify({"error": "forbidden"}), 403
-    body = request.get_json(force=True)
-    updates = body.get("updates", [])
+    body = _body()
+    updates = _dict_list(body, "updates")
     applied = 0
     for upd in updates:
         if perm == "check" and set(upd.keys()) - {"id", "done"}:
             return jsonify({"error": "forbidden"}), 403
-        item = _find_item(data["items"], upd["id"])
+        item = _find_item(data["items"], upd.get("id"))
         if item:
             _apply_item_fields(item, upd)
             applied += 1
@@ -1695,8 +1812,8 @@ def bulk_delete_items(list_id: str):
     data, snap, err = _authorize_list_write(list_id)
     if err:
         return err
-    body = request.get_json(force=True)
-    ids = set(body.get("item_ids", []))
+    body = _body()
+    ids = set(_id_list(body, "item_ids"))
     before = len(data["items"])
     data["items"] = [it for it in data["items"] if it["id"] not in ids]
     deleted = before - len(data["items"])
@@ -1715,10 +1832,10 @@ def move_items(list_id: str):
     user = _current_user()
     if not _can_write(dest, user):
         return jsonify({"error": "forbidden"}), 403
-    body = request.get_json(force=True)
+    body = _body()
     source_id = body.get("source_list_id")
-    item_ids = set(body.get("item_ids", []))
-    index = body.get("index", 0)
+    item_ids = set(_id_list(body, "item_ids"))
+    index = _int(body, "index")
     src, src_snap = _load_and_snapshot(source_id)
     if src is None:
         return jsonify({"error": "source list not found"}), 404
@@ -1747,18 +1864,23 @@ def reorder_items(list_id: str):
     data, snap, err = _authorize_list_write(list_id)
     if err:
         return err
-    body = request.get_json(force=True)
+    body = _body()
     items = data["items"]
 
     if "order" in body:
+        # A permutation of the existing items. Ids missing from `order` keep
+        # their relative order at the end rather than being silently deleted.
+        order = list(dict.fromkeys(_id_list(body, "order")))
         by_id = {it["id"]: it for it in items}
-        data["items"] = [by_id[oid] for oid in body["order"] if oid in by_id]
+        named = set(order)
+        data["items"] = ([by_id[oid] for oid in order if oid in by_id]
+                         + [it for it in items if it["id"] not in named])
     else:
-        item_id = body.get("item_id")
-        target_index = body.get("index")
-        count = max(1, int(body.get("count", 1)))
-        if item_id is None or target_index is None:
+        if "item_id" not in body or "index" not in body:
             return jsonify({"error": "item_id and index required"}), 400
+        item_id = _str(body, "item_id")
+        target_index = _int(body, "index")
+        count = max(1, _int(body, "count", 1))
         src = next((i for i, it in enumerate(items) if it["id"] == item_id), None)
         if src is None:
             return jsonify({"error": "item not found"}), 404
@@ -1787,14 +1909,14 @@ def create_tag(list_id: str):
     user = _current_user()
     if not _can_write(data, user):
         return jsonify({"error": "forbidden"}), 403
-    body = request.get_json(force=True)
-    name = str(body.get("name", "")).strip()[:100]
+    body = _body()
+    name = _str(body, "name", max_len=100).strip()
     if not name:
         return jsonify({"error": "name is required"}), 400
     tag = {
         "id": uuid.uuid4().hex[:12],
         "name": name,
-        "color": body.get("color") or _next_tag_color(data),
+        "color": _clean_color(body["color"]) if body.get("color") else _next_tag_color(data),
     }
     data["tags"].append(tag)
     _save_with_undo(data, snap)
@@ -1813,11 +1935,11 @@ def update_tag(list_id: str, tag_id: str):
     tag = next((t for t in data["tags"] if t["id"] == tag_id), None)
     if tag is None:
         return jsonify({"error": "tag not found"}), 404
-    body = request.get_json(force=True)
+    body = _body()
     if "name" in body:
-        tag["name"] = str(body["name"]).strip()[:100] or tag["name"]
+        tag["name"] = _str(body, "name", max_len=100).strip() or tag["name"]
     if "color" in body:
-        tag["color"] = body["color"]
+        tag["color"] = _clean_color(body["color"])
     _save_with_undo(data, snap)
     return jsonify(tag)
 
@@ -1831,10 +1953,14 @@ def reorder_tags(list_id: str):
     user = _current_user()
     if not _can_write(data, user):
         return jsonify({"error": "forbidden"}), 403
-    body = request.get_json(force=True)
-    order = body.get("order", [])
+    body = _body()
+    order = list(dict.fromkeys(_id_list(body, "order")))
     by_id = {t["id"]: t for t in data["tags"]}
-    data["tags"] = [by_id[tid] for tid in order if tid in by_id]
+    named = set(order)
+    # Tags missing from `order` are kept (at the end), never dropped: a stale
+    # client reordering must not delete a tag someone else just created.
+    data["tags"] = ([by_id[tid] for tid in order if tid in by_id]
+                    + [t for t in data["tags"] if t["id"] not in named])
     _save_with_undo(data, snap)
     return jsonify(_list_for_response(data))
 
@@ -1862,7 +1988,7 @@ def delete_tag(list_id: str, tag_id: str):
 @app.post("/api/lists/<list_id>/undo")
 @_require_auth
 def undo(list_id: str):
-    stack = _undo_stacks[list_id]
+    stack = _undo_stacks.get(list_id)
     if not stack:
         return jsonify({"error": "nothing to undo"}), 400
     data = _load_list(list_id)
@@ -1882,7 +2008,7 @@ def undo(list_id: str):
 @app.post("/api/lists/<list_id>/redo")
 @_require_auth
 def redo(list_id: str):
-    stack = _redo_stacks[list_id]
+    stack = _redo_stacks.get(list_id)
     if not stack:
         return jsonify({"error": "nothing to redo"}), 400
     data = _load_list(list_id)
@@ -1911,7 +2037,7 @@ def gather_items(list_id: str):
     data, snap, err = _authorize_list_write(list_id)
     if err:
         return err
-    body = request.get_json(force=True)
+    body = _body()
     target_id = body.get("item_id")
     items = data["items"]
 
@@ -2008,13 +2134,13 @@ def bulk_add_items(list_id: str):
     data, snap, err = _authorize_list_write(list_id)
     if err:
         return err
-    body = request.get_json(force=True)
-    new_items = body.get("items", [])
+    body = _body()
+    new_items = _dict_list(body, "items")
     valid_tag_ids = {t["id"] for t in data.get("tags", [])}
     added_ids = []
     for ni in new_items:
-        text = str(ni.get("text", "")).strip()[:1000]
-        depth = max(0, min(MAX_DEPTH, int(ni.get("depth", 0))))
+        text = _str(ni, "text", max_len=MAX_TEXT_LENGTH).strip()
+        depth = max(0, min(MAX_DEPTH, _int(ni, "depth")))
         item = _new_item(text, depth)
         if ni.get("done"):
             item["done"] = True
@@ -2022,9 +2148,9 @@ def bulk_add_items(list_id: str):
         if isinstance(ni.get("tags"), list):
             cleaned = []
             for t in ni["tags"]:
-                if isinstance(t, dict) and t.get("id") in valid_tag_ids:
-                    cleaned.append({"id": t["id"], "value": t.get("value")})
-            item["tags"] = cleaned
+                if isinstance(t, dict) and isinstance(t.get("id"), str) and t["id"] in valid_tag_ids:
+                    cleaned.append(t)
+            item["tags"] = _clean_item_tags(cleaned)
         data["items"].append(item)
         added_ids.append(item["id"])
     _save_with_undo(data, snap)
@@ -2628,7 +2754,7 @@ def restore_from_backup(date: str):
     if path is None or not path.exists():
         return jsonify({"error": "backup not found"}), 404
     user = _current_user()
-    body = request.get_json(force=True)
+    body = _body()
     list_id = body.get("list_id", "")
     if not _valid_id(list_id):
         return jsonify({"error": "invalid list id"}), 400
