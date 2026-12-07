@@ -12,6 +12,7 @@ import struct
 import sys
 import tarfile
 import tempfile
+import time
 import uuid
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -19,6 +20,7 @@ from functools import wraps
 from pathlib import Path
 
 from flask import Flask, jsonify, request, send_from_directory, session
+from flask.sessions import SecureCookieSessionInterface
 from werkzeug.security import generate_password_hash, check_password_hash
 
 app = Flask(__name__, static_folder="static")
@@ -42,6 +44,22 @@ app.permanent_session_lifetime = timedelta(days=90)
 # cross-site <form enctype="text/plain"> POST would otherwise be a working
 # CSRF vector in any browser that still sends unlabelled cookies cross-site.
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+
+
+class _KlaarSessionInterface(SecureCookieSessionInterface):
+    """Mark the session cookie Secure whenever the request arrived over HTTPS
+    (directly, or via a TLS-terminating proxy that sets X-Forwarded-Proto).
+    Decided per request rather than by config so plain-http local development
+    keeps working without a switch to remember."""
+
+    def get_cookie_secure(self, app):
+        if request.is_secure:
+            return True
+        proto = request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower()
+        return proto == "https"
+
+
+app.session_interface = _KlaarSessionInterface()
 
 # ---------------------------------------------------------------------------
 # At-rest encryption of list / user data files
@@ -289,7 +307,7 @@ def _gen_key_file() -> None:
 
 
 UNDO_LIMIT = 50
-MIN_PASSWORD_LENGTH = 6
+MIN_PASSWORD_LENGTH = 10  # applies when a password is set; existing ones keep working
 MAX_DEPTH = 20
 _undo_stacks: dict[str, list] = defaultdict(list)
 _redo_stacks: dict[str, list] = defaultdict(list)
@@ -402,7 +420,67 @@ def _current_user() -> dict | None:
     uid = session.get("user_id")
     if not uid:
         return None
-    return _find_user_by_id(uid)
+    user = _find_user_by_id(uid)
+    # A password change bumps the user's session_version, which orphans every
+    # cookie issued before it. Cookies/users predating this field both read
+    # as 0, so introducing it logged nobody out.
+    if user is not None and session.get("sv", 0) != user.get("session_version", 0):
+        return None
+    return user
+
+
+def _start_session(user: dict) -> None:
+    session.clear()
+    session.permanent = True
+    session["user_id"] = user["id"]
+    session["sv"] = user.get("session_version", 0)
+
+
+# ---------------------------------------------------------------------------
+# Login throttling
+#
+# In-memory sliding window of failed attempts, per username and per client
+# address. Per-process and lost on restart, which is fine for the single
+# gunicorn worker this app runs under. The per-address limit is deliberately
+# loose: behind a reverse proxy every client can share one remote_addr, in
+# which case it degrades to a site-wide cap on guessing rather than locking
+# everyone out after a handful of typos.
+# ---------------------------------------------------------------------------
+
+LOGIN_WINDOW_SECONDS = 15 * 60
+LOGIN_MAX_FAILURES_PER_USER = 10
+LOGIN_MAX_FAILURES_PER_ADDR = 100
+_login_failures: dict[str, list[float]] = defaultdict(list)
+
+
+def _login_keys(username: str) -> list[tuple[str, int]]:
+    return [
+        ("u:" + username.strip().lower()[:200], LOGIN_MAX_FAILURES_PER_USER),
+        ("a:" + (request.remote_addr or "?"), LOGIN_MAX_FAILURES_PER_ADDR),
+    ]
+
+
+def _login_retry_after(username: str) -> int:
+    """Seconds until another attempt is allowed, or 0 if not throttled."""
+    now = time.monotonic()
+    wait = 0
+    for key, limit in _login_keys(username):
+        recent = [t for t in _login_failures.get(key, ()) if now - t < LOGIN_WINDOW_SECONDS]
+        if recent:
+            _login_failures[key] = recent
+        else:
+            _login_failures.pop(key, None)
+        if len(recent) >= limit:
+            wait = max(wait, int(LOGIN_WINDOW_SECONDS - (now - recent[-limit])) + 1)
+    return wait
+
+
+def _note_login_failure(username: str) -> None:
+    now = time.monotonic()
+    if len(_login_failures) > 10000:  # bound memory under a username-spraying attack
+        _login_failures.clear()
+    for key, _ in _login_keys(username):
+        _login_failures[key].append(now)
 
 
 def _require_auth(f):
@@ -647,6 +725,11 @@ def _clean_shared_with(raw) -> list[dict] | None:
     return out
 
 
+def _is_owner(data: dict, user: dict) -> bool:
+    """Owner of the list (legacy unowned lists count as owned by everyone)."""
+    return data["owner"] is None or data["owner"] == user["id"]
+
+
 def _can_write(data: dict, user: dict) -> bool:
     """Check if user can fully modify this list."""
     return _get_permission(data, user) == "edit"
@@ -800,6 +883,7 @@ def setup():
         "created": _now(),
     }
     _save_users([user])
+    _start_session(user)
     # Claim any existing unowned lists
     for path in DATA_DIR.glob("*.json"):
         if path.name == "users.json":
@@ -811,8 +895,6 @@ def setup():
                 _save_list(data)
         except (ValueError, KeyError):
             pass
-    session.permanent = True
-    session["user_id"] = user["id"]
     return jsonify({"ok": True}), 201
 
 
@@ -881,8 +963,7 @@ def register():
                 marker.unlink()
             except OSError:
                 pass
-    session.permanent = True
-    session["user_id"] = new_user["id"]
+    _start_session(new_user)
     return jsonify({"ok": True}), 201
 
 
@@ -968,11 +1049,20 @@ def login():
     body = request.get_json(force=True)
     username = body.get("username", "")
     password = body.get("password", "")
+    if not isinstance(username, str) or not isinstance(password, str):
+        return jsonify({"error": "invalid credentials"}), 401
+    wait = _login_retry_after(username)
+    if wait:
+        minutes = max(1, round(wait / 60))
+        resp = jsonify({"error": f"Too many failed attempts. Try again in about {minutes} minute{'s' if minutes != 1 else ''}."})
+        resp.headers["Retry-After"] = str(wait)
+        return resp, 429
     user = _find_user(username)
     if not user or not check_password_hash(user["password_hash"], password):
+        _note_login_failure(username)
         return jsonify({"error": "invalid credentials"}), 401
-    session.permanent = True
-    session["user_id"] = user["id"]
+    _login_failures.pop("u:" + username.strip().lower()[:200], None)
+    _start_session(user)
     return jsonify({"ok": True, "user": {"id": user["id"], "username": user["username"], "display_name": user["display_name"]}})
 
 
@@ -1036,6 +1126,7 @@ def update_me():
             return jsonify({"error": "a valid email address is required"}), 400
         u["email"] = em
 
+    password_changed = False
     if "new_password" in body:
         current_pw = body.get("current_password", "")
         if not check_password_hash(u["password_hash"], current_pw):
@@ -1044,11 +1135,16 @@ def update_me():
         if len(new_pw) < MIN_PASSWORD_LENGTH:
             return jsonify({"error": f"password must be at least {MIN_PASSWORD_LENGTH} characters"}), 400
         u["password_hash"] = generate_password_hash(new_pw)
+        # Sign out every other session; keep this one.
+        u["session_version"] = u.get("session_version", 0) + 1
+        password_changed = True
 
     if "list_order" in body:
         u["list_order"] = body["list_order"]
 
     _save_users(users)
+    if password_changed:
+        session["sv"] = u["session_version"]
     return jsonify({
         "id": u["id"],
         "username": u["username"],
@@ -1128,6 +1224,9 @@ def admin_update_user(user_id: str):
         if len(pw) < MIN_PASSWORD_LENGTH:
             return jsonify({"error": f"password must be at least {MIN_PASSWORD_LENGTH} characters"}), 400
         target["password_hash"] = generate_password_hash(pw)
+        target["session_version"] = target.get("session_version", 0) + 1
+        if target["id"] == user["id"]:
+            session["sv"] = target["session_version"]
 
     _save_users(users)
     return jsonify({
@@ -1896,7 +1995,7 @@ def gather_items(list_id: str):
 
 
 # ---------------------------------------------------------------------------
-# Debug / testing
+# Bulk add
 # ---------------------------------------------------------------------------
 
 @app.post("/api/lists/<list_id>/items/bulk-add")
@@ -2341,7 +2440,7 @@ def get_list_api_token(list_id: str):
     if data is None:
         return jsonify({"error": "not found"}), 404
     user = _current_user()
-    if not _can_write(data, user):
+    if not _is_owner(data, user):
         return jsonify({"error": "forbidden"}), 403
     return jsonify(_api_token_info(data))
 
@@ -2354,7 +2453,7 @@ def create_list_api_token(list_id: str):
     if data is None:
         return jsonify({"error": "not found"}), 404
     user = _current_user()
-    if not _can_write(data, user):
+    if not _is_owner(data, user):
         return jsonify({"error": "forbidden"}), 403
     data["api_token"] = secrets.token_urlsafe(32)
     data["api_token_created_at"] = _now()
@@ -2371,7 +2470,7 @@ def revoke_list_api_token(list_id: str):
     if data is None:
         return jsonify({"error": "not found"}), 404
     user = _current_user()
-    if not _can_write(data, user):
+    if not _is_owner(data, user):
         return jsonify({"error": "forbidden"}), 403
     data["api_token"] = None
     data["api_token_created_at"] = None
@@ -2383,9 +2482,9 @@ def revoke_list_api_token(list_id: str):
 @app.get("/api/me/api-tokens")
 @_require_auth
 def list_my_api_tokens():
-    """Return all lists the current user can write to that have an active
-    API token, plus created/last-used timestamps. Used by the user page
-    to surface zombie tokens for review."""
+    """Return all lists the current user owns that have an active API
+    token, plus created/last-used timestamps. Used by the user page to
+    surface zombie tokens for review."""
     user = _current_user()
     out = []
     for path in sorted(DATA_DIR.glob("*.json")):
@@ -2398,7 +2497,7 @@ def list_my_api_tokens():
             continue
         if not data.get("api_token"):
             continue
-        if not _can_write(data, user):
+        if not _is_owner(data, user):
             continue
         info = _api_token_info(data)
         info.pop("token", None)  # don't leak token value via the list endpoint
@@ -2663,29 +2762,6 @@ def encryption_encrypt_now():
         "key_b64": _key_b64_or_none(),
         "key_path": str(_ENC_KEY_PATH),
     })
-
-
-@app.post("/api/lists/generate-test")
-@_require_auth
-def generate_test_list():
-    """Generate a test list with N items. Body: {count, name?}."""
-    user = _current_user()
-    body = request.get_json(force=True)
-    count = min(int(body.get("count", 100)), 50000)
-    name = body.get("name", f"Test ({count} items)")
-    data = {
-        "id": uuid.uuid4().hex[:12],
-        "name": name,
-        "created": _now(),
-        "owner": user["id"],
-        "shared_with": [],
-        "tags": [],
-        "items": [],
-    }
-    for i in range(count):
-        data["items"].append(_new_item(f"Item {i+1}", depth=i % 3))
-    _save_list(data)
-    return jsonify({"id": data["id"], "name": name, "count": count}), 201
 
 
 # ---------------------------------------------------------------------------

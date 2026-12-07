@@ -1,7 +1,7 @@
 /* Klaar - User settings page */
 
 const API = "/api";
-const MIN_PASSWORD_LENGTH = 6;
+const MIN_PASSWORD_LENGTH = 10;  // must match server.py
 
 async function api(path, opts = {}) {
   const res = await fetch(API + path, {
