@@ -1,5 +1,5 @@
 /* Klaar – front-end logic */
-const KLAAR_VERSION = "0.21.4";
+const KLAAR_VERSION = "0.21.5";
 console.log(`Klaar v${KLAAR_VERSION}`);
 
 // On-screen debug log (mobile only — long-press title to toggle)
@@ -286,7 +286,7 @@ function spreadTagValueToSelection(editItemId, tagId, newVal, spreadMode) {
     api(`/lists/${currentListId}/items`, {
       method: "PATCH",
       body: { updates },
-    }).then(() => scheduleSyncFromServer()).catch(() => refreshItems());
+    }).then(settleMutation, onMutationFailed);
   }
 }
 
@@ -1252,7 +1252,8 @@ function createItemTextElement(item) {
     txt.className = "item-text";
     txt.textContent = item.text;
     let tapTimer = null;
-    function openMobileEditor() {
+    // The tap-to-edit input. 16px font stops iOS zooming the page on focus.
+    function buildMobileEditor() {
       const inp = document.createElement("input");
       inp.type = "text";
       inp.className = "item-text";
@@ -1279,6 +1280,10 @@ function createItemTextElement(item) {
           deleteItem(item.id);
         }
       });
+      return inp;
+    }
+    function openMobileEditor() {
+      const inp = buildMobileEditor();
       txt.replaceWith(inp);
       inp.focus();
     }
@@ -1310,32 +1315,7 @@ function createItemTextElement(item) {
     });
     if (_autoEditId === item.id) {
       _autoEditId = null;
-      const inp = document.createElement("input");
-      inp.type = "text";
-      inp.className = "item-text";
-      inp.style.fontSize = "16px";
-      inp.value = "";
-      let mobileDeleted = false;
-      inp.addEventListener("blur", () => {
-        if (mobileDeleted) return;
-        const val = inp.value.trim();
-        if (val !== item.text) {
-          updateItem(item.id, { text: val });
-        } else {
-          renderItems();
-        }
-      });
-      inp.addEventListener("keydown", (ke) => {
-        if (ke.key === "Enter") {
-          ke.preventDefault();
-          handleItemEnter(inp, ke.shiftKey);
-        }
-        if ((ke.key === "Backspace" || ke.key === "Delete") && inp.value === "") {
-          ke.preventDefault();
-          mobileDeleted = true;
-          deleteItem(item.id);
-        }
-      });
+      const inp = buildMobileEditor();
       requestAnimationFrame(() => {
         inp.focus();
       });
@@ -1392,7 +1372,7 @@ function createItemTextElement(item) {
         api(`/lists/${currentListId}/items/${item.id}`, {
           method: "PATCH",
           body: { text: val },
-        }).then(() => scheduleSyncFromServer()).catch(() => refreshItems());
+        }).then(settleMutation, onMutationFailed);
       }
       // Anchor the grow on the item being edited if it isn't already selected.
       if (!selectedIds.has(item.id)) {
@@ -1419,8 +1399,7 @@ function createItemTextElement(item) {
         api(`/lists/${currentListId}/items/${item.id}`, {
           method: "PATCH",
           body: { text: val },
-        }).then(() => scheduleSyncFromServer())
-          .catch(() => refreshItems());
+        }).then(settleMutation, onMutationFailed);
       }
       const visRow = visibleList.findIndex((v) => v.item.id === item.id);
       const targetRow = visRow + direction;
@@ -1628,7 +1607,7 @@ function createDeleteButton(item) {
       api(`/lists/${currentListId}/items/bulk-delete`, {
         method: "POST",
         body: { item_ids: [...ids] },
-      }).then(() => scheduleSyncFromServer()).catch(() => refreshItems());
+      }).then(settleMutation, onMutationFailed);
     } else {
       deleteItem(item.id);
     }
@@ -2002,8 +1981,7 @@ function toggleDoneSelected() {
   api(`/lists/${currentListId}/items`, {
     method: "PATCH",
     body: { updates: block.map((it) => ({ id: it.id, done: newDone })) },
-  }).then(() => scheduleSyncFromServer())
-    .catch(() => refreshItems());
+  }).then(settleMutation, onMutationFailed);
 }
 
 function changeDepthSelected(delta, refocusId) {
@@ -2025,8 +2003,7 @@ function changeDepthSelected(delta, refocusId) {
   api(`/lists/${currentListId}/items`, {
     method: "PATCH",
     body: { updates },
-  }).then(() => scheduleSyncFromServer())
-    .catch(() => refreshItems());
+  }).then(settleMutation, onMutationFailed);
 }
 
 function toggleDone(item) {
@@ -2047,8 +2024,21 @@ function toggleDoneHierarchy(index) {
   api(`/lists/${currentListId}/items`, {
     method: "PATCH",
     body: { updates: block.map((it) => ({ id: it.id, done: newDone })) },
-  }).then(() => scheduleSyncFromServer())
-    .catch(() => refreshItems());
+  }).then(settleMutation, onMutationFailed);
+}
+
+// Every optimistic mutation ends with `.then(settleMutation, onMutationFailed)`.
+// api() resolves (not rejects) on HTTP errors, so a rejected edit — a
+// permission the user doesn't have, a validation failure, an item someone
+// else just deleted — has to be detected here; otherwise the optimistic
+// change would stay on screen while the server never applied it.
+function settleMutation(res) {
+  if (res && res.error) refreshItems();
+  else scheduleSyncFromServer();
+}
+
+function onMutationFailed() {
+  refreshItems();
 }
 
 // Schedule a full server refresh after edits go idle
@@ -2117,8 +2107,7 @@ function updateItem(itemId, fields, {refocusId} = {}) {
   api(`/lists/${currentListId}/items/${itemId}`, {
     method: "PATCH",
     body: fields,
-  }).then(() => scheduleSyncFromServer())
-    .catch(() => refreshItems());
+  }).then(settleMutation, onMutationFailed);
 }
 
 function deleteItem(itemId) {
@@ -2127,8 +2116,7 @@ function deleteItem(itemId) {
   renderItems();
   // Background: send to server
   api(`/lists/${currentListId}/items/${itemId}`, { method: "DELETE" })
-    .then(() => scheduleSyncFromServer())
-    .catch(() => refreshItems());
+    .then(settleMutation, onMutationFailed);
 }
 
 
@@ -2715,8 +2703,7 @@ function onTagDragEnd() {
   api(`/lists/${currentListId}/tags/reorder`, {
     method: "POST",
     body: { order: currentTags.map((t) => t.id) },
-  }).then(() => scheduleSyncFromServer())
-    .catch(() => refreshItems());
+  }).then(settleMutation, onMutationFailed);
 }
 
 function getTargetItems() {
@@ -2744,8 +2731,7 @@ function toggleTagOnItems(tagId) {
   api(`/lists/${currentListId}/items`, {
     method: "PATCH",
     body: { updates },
-  }).then(() => scheduleSyncFromServer())
-    .catch(() => refreshItems());
+  }).then(settleMutation, onMutationFailed);
 }
 
 function removeTagFromItemById(itemId, tagId) {
@@ -2756,8 +2742,7 @@ function removeTagFromItemById(itemId, tagId) {
   api(`/lists/${currentListId}/items/${itemId}`, {
     method: "PATCH",
     body: { tags: item.tags },
-  }).then(() => scheduleSyncFromServer())
-    .catch(() => refreshItems());
+  }).then(settleMutation, onMutationFailed);
 }
 
 function removeTagFromHierarchy(index, tagId) {
@@ -2772,8 +2757,7 @@ function removeTagFromHierarchy(index, tagId) {
   api(`/lists/${currentListId}/items`, {
     method: "PATCH",
     body: { updates },
-  }).then(() => scheduleSyncFromServer())
-    .catch(() => refreshItems());
+  }).then(settleMutation, onMutationFailed);
 }
 
 function getHierarchyItems(targetIds) {
@@ -2807,8 +2791,7 @@ function toggleTagOnItemsWithHierarchy(tagId) {
   api(`/lists/${currentListId}/items`, {
     method: "PATCH",
     body: { updates },
-  }).then(() => scheduleSyncFromServer())
-    .catch(() => refreshItems());
+  }).then(settleMutation, onMutationFailed);
 }
 
 function updateTag(tagId, fields) {
@@ -2822,8 +2805,7 @@ function updateTag(tagId, fields) {
   api(`/lists/${currentListId}/tags/${tagId}`, {
     method: "PATCH",
     body: fields,
-  }).then(() => scheduleSyncFromServer())
-    .catch(() => refreshItems());
+  }).then(settleMutation, onMutationFailed);
 }
 
 function deleteTag(tagId) {
@@ -2835,8 +2817,7 @@ function deleteTag(tagId) {
   renderTagPane();
   renderItems();
   api(`/lists/${currentListId}/tags/${tagId}`, { method: "DELETE" })
-    .then(() => scheduleSyncFromServer())
-    .catch(() => refreshItems());
+    .then(settleMutation, onMutationFailed);
 }
 
 btnNewTag.addEventListener("click", () => {
@@ -3402,8 +3383,7 @@ function toggleTagOnContextItem(tagId) {
     api(`/lists/${currentListId}/items`, {
       method: "PATCH",
       body: { updates },
-    }).then(() => scheduleSyncFromServer())
-      .catch(() => refreshItems());
+    }).then(settleMutation, onMutationFailed);
     showContextMenuForCurrentItem();
     return;
   }
@@ -3416,8 +3396,7 @@ function toggleTagOnContextItem(tagId) {
   api(`/lists/${currentListId}/items/${ctxItemId}`, {
     method: "PATCH",
     body: { tags: item.tags },
-  }).then(() => scheduleSyncFromServer())
-    .catch(() => refreshItems());
+  }).then(settleMutation, onMutationFailed);
   showContextMenuForCurrentItem();
 }
 
@@ -3441,8 +3420,7 @@ function toggleTagOnContextHierarchy(tagId) {
   api(`/lists/${currentListId}/items`, {
     method: "PATCH",
     body: { updates },
-  }).then(() => scheduleSyncFromServer())
-    .catch(() => refreshItems());
+  }).then(settleMutation, onMutationFailed);
   showContextMenuForCurrentItem();
 }
 
@@ -3474,8 +3452,7 @@ ctxDelete.addEventListener("click", () => {
   api(`/lists/${currentListId}/items/bulk-delete`, {
     method: "POST",
     body: { item_ids: [...ids] },
-  }).then(() => scheduleSyncFromServer())
-    .catch(() => refreshItems());
+  }).then(settleMutation, onMutationFailed);
   hideContextMenu();
 });
 
@@ -3595,8 +3572,7 @@ ctxGather.addEventListener("click", () => {
   api(`/lists/${currentListId}/items/gather`, {
     method: "POST",
     body: { item_id: ctxItemId },
-  }).then(() => scheduleSyncFromServer())
-    .catch(() => refreshItems());
+  }).then(settleMutation, onMutationFailed);
 });
 
 document.getElementById("ctx-indent").addEventListener("click", () => {
@@ -3616,7 +3592,7 @@ document.getElementById("ctx-indent").addEventListener("click", () => {
   api(`/lists/${currentListId}/items`, {
     method: "PATCH",
     body: { updates },
-  }).then(() => scheduleSyncFromServer()).catch(() => refreshItems());
+  }).then(settleMutation, onMutationFailed);
 });
 
 document.getElementById("ctx-outdent").addEventListener("click", () => {
@@ -3636,7 +3612,7 @@ document.getElementById("ctx-outdent").addEventListener("click", () => {
   api(`/lists/${currentListId}/items`, {
     method: "PATCH",
     body: { updates },
-  }).then(() => scheduleSyncFromServer()).catch(() => refreshItems());
+  }).then(settleMutation, onMutationFailed);
 });
 
 document.getElementById("ctx-select-to").addEventListener("click", () => {
@@ -3790,7 +3766,7 @@ document.addEventListener("keydown", (e) => {
     api(`/lists/${currentListId}/items/bulk-delete`, {
       method: "POST",
       body: { item_ids: ids },
-    }).then(() => scheduleSyncFromServer()).catch(() => refreshItems());
+    }).then(settleMutation, onMutationFailed);
     return;
   }
 });
@@ -4701,8 +4677,7 @@ function onDragEnd() {
     api(`/lists/${currentListId}/items/reorder`, {
       method: "POST",
       body,
-    }).then(() => scheduleSyncFromServer())
-      .catch(() => refreshItems());
+    }).then(settleMutation, onMutationFailed);
   }
 }
 
@@ -4809,7 +4784,7 @@ function applyIndentToSelection(delta, anchorId) {
   api(`/lists/${currentListId}/items`, {
     method: "PATCH",
     body: { updates },
-  }).then(() => scheduleSyncFromServer()).catch(() => refreshItems());
+  }).then(settleMutation, onMutationFailed);
 }
 
 // -------------------------------------------------------------------
@@ -4863,8 +4838,7 @@ function commitReorderAt(destIdx) {
   api(`/lists/${currentListId}/items/reorder`, {
     method: "POST",
     body: { order: currentItems.map((it) => it.id) },
-  }).then(() => scheduleSyncFromServer())
-    .catch(() => refreshItems());
+  }).then(settleMutation, onMutationFailed);
 }
 
 function exitReorderMode() {
