@@ -19,21 +19,46 @@ function showContextMenu(e, itemId, hierarchy) {
   const item = currentItems.find((it) => it.id === itemId);
   if (!item) return;
 
-  const multiSel = selectedIds.size > 1 && selectedIds.has(itemId);
+  updateContextMenuActions(item, hierarchy);
+
+  // Tag checklist. The tick marks describe every item the menu acts on.
+  const targets = contextMenuTargets(item, hierarchy);
+  ctxTags.innerHTML = "";
+  for (const tagDef of currentTags) {
+    ctxTags.appendChild(buildContextTagRow(item, tagDef, hierarchy, targets));
+  }
+
+  ctxMenu.classList.remove("hidden");
+  ctxMenu.classList.remove("peek");
+  positionContextMenu(e, itemId);
+}
+
+// The items a context-menu action applies to: the item's whole subtree when
+// opened in hierarchy mode (Ctrl+right-click), the current multi-selection
+// when the item is part of one, otherwise just the item.
+function contextMenuTargets(item, hierarchy) {
+  if (hierarchy) {
+    const [start, end] = getChildRange(currentItems.indexOf(item));
+    return [item, ...currentItems.slice(start, end)];
+  }
+  if (selectedIds.size > 1 && selectedIds.has(item.id)) {
+    return currentItems.filter((it) => selectedIds.has(it.id));
+  }
+  return [item];
+}
+
+// Header text, and the labels / availability of the fixed menu entries.
+function updateContextMenuActions(item, hierarchy) {
+  const multiSel = selectedIds.size > 1 && selectedIds.has(item.id);
   ctxHeader.textContent = multiSel ? `${selectedIds.size} items selected` : (item.text || "(empty)");
   ctxDelete.textContent = multiSel ? `Delete ${selectedIds.size} items` : hierarchy ? "Delete hierarchy" : "Delete";
   ctxCopy.textContent = multiSel ? `Copy ${selectedIds.size} items` : hierarchy ? "Copy hierarchy" : "Copy to clipboard";
 
-  // Show/hide "Visit link"
+  // "Visit link" is enabled when the text contains a URL.
   const urlMatch = item.text.match(/https?:\/\/[^\s]+/);
   const ctxLink = document.getElementById("ctx-link");
-  if (urlMatch) {
-    ctxLink.classList.remove("disabled");
-    ctxLink.dataset.url = urlMatch[0];
-  } else {
-    ctxLink.classList.add("disabled");
-    ctxLink.dataset.url = "";
-  }
+  ctxLink.classList.toggle("disabled", !urlMatch);
+  ctxLink.dataset.url = urlMatch ? urlMatch[0] : "";
 
   // Indent/Outdent
   const ctxIndent = document.getElementById("ctx-indent");
@@ -41,146 +66,149 @@ function showContextMenu(e, itemId, hierarchy) {
   ctxIndent.style.display = hierarchy ? "none" : "";
   ctxOutdent.style.display = hierarchy ? "none" : "";
   if (!hierarchy) {
-    ctxIndent.classList.toggle("disabled", item.depth >= 20);
+    ctxIndent.classList.toggle("disabled", item.depth >= MAX_DEPTH);
     ctxOutdent.classList.toggle("disabled", item.depth <= 0);
   }
 
   // Select to here (only when there's already a selection to extend from)
-  const ctxSelectTo = document.getElementById("ctx-select-to");
-  const showSelectTo = lastSelectedId && lastSelectedId !== itemId;
-  ctxSelectTo.style.display = showSelectTo ? "" : "none";
+  const showSelectTo = lastSelectedId && lastSelectedId !== item.id;
+  document.getElementById("ctx-select-to").style.display = showSelectTo ? "" : "none";
+}
 
-  // Build tag list
-  ctxTags.innerHTML = "";
-  for (const tagDef of currentTags) {
-    const row = document.createElement("div");
-    row.className = "context-menu-tag";
+// One row of the tag checklist: tick, colour dot, name and — when the tag is
+// on this single item — its value editor and date-picker button.
+function buildContextTagRow(item, tagDef, hierarchy, targets) {
+  const row = document.createElement("div");
+  row.className = "context-menu-tag";
 
-    const check = document.createElement("span");
-    check.className = "ctx-tag-check";
+  // ✓ = every target has the tag, – = some do, blank = none.
+  const check = document.createElement("span");
+  check.className = "ctx-tag-check";
+  const have = targets.filter((it) => itemHasTag(it, tagDef.id)).length;
+  check.textContent = have === targets.length ? "✓" : have > 0 ? "–" : "";
 
-    if (hierarchy) {
-      const dataIdx = currentItems.indexOf(item);
-      const [start, end] = getChildRange(dataIdx);
-      const block = [item, ...currentItems.slice(start, end)];
-      const allHave = block.every((it) => itemHasTag(it, tagDef.id));
-      const someHave = block.some((it) => itemHasTag(it, tagDef.id));
-      check.textContent = allHave ? "\u2713" : someHave ? "\u2013" : "";
-    } else if (selectedIds.size > 1 && selectedIds.has(ctxItemId)) {
-      const block = currentItems.filter((it) => selectedIds.has(it.id));
-      const allHave = block.every((it) => itemHasTag(it, tagDef.id));
-      const someHave = block.some((it) => itemHasTag(it, tagDef.id));
-      check.textContent = allHave ? "\u2713" : someHave ? "\u2013" : "";
-    } else {
-      check.textContent = itemHasTag(item, tagDef.id) ? "\u2713" : "";
-    }
+  const dot = document.createElement("span");
+  dot.className = "ctx-tag-dot";
+  dot.style.background = tagDef.color;
 
-    const dot = document.createElement("span");
-    dot.className = "ctx-tag-dot";
-    dot.style.background = tagDef.color;
+  const name = document.createElement("span");
+  name.textContent = tagDef.name;
 
-    const name = document.createElement("span");
-    name.textContent = tagDef.name;
-
-    row.append(check, dot, name);
-
-    // Tag value editing (non-hierarchy, when tag is applied)
-    if (!hierarchy && itemHasTag(item, tagDef.id)) {
-      const tagVal = itemTagValue(item, tagDef.id);
-      const valSpan = document.createElement("span");
-      valSpan.className = "ctx-tag-value";
-      const friendly = friendlyDate(tagVal);
-      valSpan.textContent = friendly ?? tagVal ?? "set value";
-      if (!tagVal) valSpan.style.opacity = "0.4";
-      valSpan.addEventListener("click", (ve) => {
-        ve.stopPropagation();
-        // If the value already looks like a date, jump straight to the date picker
-        if (friendlyDate(tagVal)) {
-          dateBtn.click();
-          return;
-        }
-        const valInp = document.createElement("input");
-        valInp.type = "text";
-        valInp.className = "ctx-tag-value-input";
-        valInp.value = tagVal ?? "";
-        valInp.placeholder = "value";
-        valSpan.replaceWith(valInp);
-        valInp.focus();
-        valInp.select();
-        // null = blur/no spread; "overwrite" = Enter; "fillBlanks" = Shift+Enter
-        let spreadMode = null;
-        let aborted = false;
-        function commitVal() {
-          if (aborted) { showContextMenuForCurrentItem(); return; }
-          const newVal = valInp.value.trim() === "" ? null : valInp.value.trim();
-          setTagValue(item, tagDef.id, newVal);
-          spreadTagValueToSelection(itemId, tagDef.id, newVal, spreadMode);
-          updateItem(itemId, { tags: [...item.tags] });
-          showContextMenuForCurrentItem();
-        }
-        valInp.addEventListener("blur", commitVal);
-        valInp.addEventListener("keydown", (ke) => {
-          if (ke.key === "Enter") { ke.preventDefault(); spreadMode = ke.shiftKey ? "fillBlanks" : "overwrite"; valInp.blur(); }
-          if (ke.key === "Escape") { ke.preventDefault(); aborted = true; valInp.blur(); }
-          ke.stopPropagation();
-        });
-        valInp.addEventListener("click", (ce) => ce.stopPropagation());
-      });
-      row.appendChild(valSpan);
-
-      // Date picker button
-      const dateBtn = document.createElement("button");
-      dateBtn.className = "ctx-tag-date-btn";
-      dateBtn.textContent = "\u{1F4C5}";
-      dateBtn.title = "Pick date";
-      dateBtn.addEventListener("click", (de) => {
-        de.stopPropagation();
-        const picker = document.createElement("input");
-        picker.type = "date";
-        picker.style.position = "fixed";
-        picker.style.opacity = "0";
-        picker.style.pointerEvents = "none";
-        picker.style.fontSize = "16px";
-        document.body.appendChild(picker);
-        if (tagVal) {
-          try { picker.value = new Date(tagVal).toISOString().slice(0, 10); } catch (e) {}
-        }
-        picker.addEventListener("change", () => {
-          if (picker.value) {
-            setTagValue(item, tagDef.id, picker.value);
-            spreadTagValueToSelection(itemId, tagDef.id, picker.value, "overwrite");
-            updateItem(itemId, { tags: [...item.tags] });
-            showContextMenuForCurrentItem();
-          }
-          picker.remove();
-        });
-        picker.addEventListener("blur", () => setTimeout(() => { if (document.body.contains(picker)) picker.remove(); }, 200));
-        picker.focus();
-        try { picker.showPicker(); } catch (e) {}
-      });
-      row.appendChild(dateBtn);
-    }
-
-    row.addEventListener("click", () => {
-      if (hierarchy) {
-        toggleTagOnContextHierarchy(tagDef.id);
-      } else {
-        toggleTagOnContextItem(tagDef.id);
-      }
-    });
-    ctxTags.appendChild(row);
+  row.append(check, dot, name);
+  if (!hierarchy && itemHasTag(item, tagDef.id)) {
+    row.append(...buildContextTagValueControls(item, tagDef));
   }
 
-  // Position menu
-  ctxMenu.classList.remove("hidden");
-  ctxMenu.classList.remove("peek");
+  row.addEventListener("click", () => {
+    if (hierarchy) {
+      toggleTagOnContextHierarchy(tagDef.id);
+    } else {
+      toggleTagOnContextItem(tagDef.id);
+    }
+  });
+  return row;
+}
+
+// Store a new value for `tagDef` on `item`, spread it across the selection
+// (spreadMode: null = this item only, "overwrite", or "fillBlanks"), save,
+// and rebuild the menu so it shows the result.
+function commitContextTagValue(item, tagDef, newVal, spreadMode) {
+  setTagValue(item, tagDef.id, newVal);
+  spreadTagValueToSelection(item.id, tagDef.id, newVal, spreadMode);
+  updateItem(item.id, { tags: [...item.tags] });
+  showContextMenuForCurrentItem();
+}
+
+// The value label (click to edit as text, or to pick a date if it already
+// holds one) and the date-picker button for a tag that is on the item.
+function buildContextTagValueControls(item, tagDef) {
+  const tagVal = itemTagValue(item, tagDef.id);
+
+  const dateBtn = document.createElement("button");
+  dateBtn.className = "ctx-tag-date-btn";
+  dateBtn.textContent = "\u{1F4C5}";
+  dateBtn.title = "Pick date";
+  dateBtn.addEventListener("click", (de) => {
+    de.stopPropagation();
+    openContextTagDatePicker(item, tagDef, tagVal);
+  });
+
+  const valSpan = document.createElement("span");
+  valSpan.className = "ctx-tag-value";
+  valSpan.textContent = friendlyDate(tagVal) ?? tagVal ?? "set value";
+  if (!tagVal) valSpan.style.opacity = "0.4";
+  valSpan.addEventListener("click", (ve) => {
+    ve.stopPropagation();
+    // If the value already looks like a date, jump straight to the date picker
+    if (friendlyDate(tagVal)) {
+      dateBtn.click();
+      return;
+    }
+    editContextTagValueInline(item, tagDef, tagVal, valSpan);
+  });
+
+  return [valSpan, dateBtn];
+}
+
+// Swap the value label for a text input. Enter commits and overwrites the
+// tag's value across the selection, Shift+Enter fills only blanks, blur
+// commits to this item alone, Escape abandons the edit.
+function editContextTagValueInline(item, tagDef, tagVal, valSpan) {
+  const valInp = document.createElement("input");
+  valInp.type = "text";
+  valInp.className = "ctx-tag-value-input";
+  valInp.value = tagVal ?? "";
+  valInp.placeholder = "value";
+  valSpan.replaceWith(valInp);
+  valInp.focus();
+  valInp.select();
+  let spreadMode = null;
+  let aborted = false;
+  valInp.addEventListener("blur", () => {
+    if (aborted) { showContextMenuForCurrentItem(); return; }
+    const newVal = valInp.value.trim() === "" ? null : valInp.value.trim();
+    commitContextTagValue(item, tagDef, newVal, spreadMode);
+  });
+  valInp.addEventListener("keydown", (ke) => {
+    if (ke.key === "Enter") { ke.preventDefault(); spreadMode = ke.shiftKey ? "fillBlanks" : "overwrite"; valInp.blur(); }
+    if (ke.key === "Escape") { ke.preventDefault(); aborted = true; valInp.blur(); }
+    ke.stopPropagation();
+  });
+  valInp.addEventListener("click", (ce) => ce.stopPropagation());
+}
+
+// Open the browser's native date picker via a throwaway invisible input
+// (16px font so iOS doesn't zoom). Picking a date is an explicit commit, so
+// it overwrites across the selection like Enter does.
+function openContextTagDatePicker(item, tagDef, tagVal) {
+  const picker = document.createElement("input");
+  picker.type = "date";
+  picker.style.position = "fixed";
+  picker.style.opacity = "0";
+  picker.style.pointerEvents = "none";
+  picker.style.fontSize = "16px";
+  document.body.appendChild(picker);
+  if (tagVal) {
+    try { picker.value = new Date(tagVal).toISOString().slice(0, 10); } catch (e) {}
+  }
+  picker.addEventListener("change", () => {
+    if (picker.value) commitContextTagValue(item, tagDef, picker.value, "overwrite");
+    picker.remove();
+  });
+  picker.addEventListener("blur", () => setTimeout(() => { if (document.body.contains(picker)) picker.remove(); }, 200));
+  picker.focus();
+  try { picker.showPicker(); } catch (e) {}
+}
+
+// Mobile: a bottom sheet (CSS positions it), with the item scrolled clear of
+// it. Desktop: at the pointer, nudged to stay inside the window.
+function positionContextMenu(e, itemId) {
   if (mobileQuery.matches) {
-    // Bottom sheet — CSS handles positioning, show visual backdrop only
     ctxMenu.style.left = "";
     ctxMenu.style.top = "";
+    // Visual backdrop only
     panelBackdrop.style.pointerEvents = "none";
     panelBackdrop.classList.add("active");
-    // Scroll item above the bottom sheet
     const itemEl = itemsEl.querySelector(`.item[data-id="${itemId}"]`);
     if (itemEl) {
       const menuTop = window.innerHeight - ctxMenu.getBoundingClientRect().height;
@@ -189,15 +217,15 @@ function showContextMenu(e, itemId, hierarchy) {
         itemsContainer.scrollBy({ top: itemRect.bottom - menuTop + 10, behavior: "smooth" });
       }
     }
-  } else {
-    const menuRect = ctxMenu.getBoundingClientRect();
-    let x = e.clientX;
-    let y = e.clientY;
-    if (x + menuRect.width > window.innerWidth) x = window.innerWidth - menuRect.width - 5;
-    if (y + menuRect.height > window.innerHeight) y = window.innerHeight - menuRect.height - 5;
-    ctxMenu.style.left = x + "px";
-    ctxMenu.style.top = y + "px";
+    return;
   }
+  const menuRect = ctxMenu.getBoundingClientRect();
+  let x = e.clientX;
+  let y = e.clientY;
+  if (x + menuRect.width > window.innerWidth) x = window.innerWidth - menuRect.width - 5;
+  if (y + menuRect.height > window.innerHeight) y = window.innerHeight - menuRect.height - 5;
+  ctxMenu.style.left = x + "px";
+  ctxMenu.style.top = y + "px";
 }
 
 function hideContextMenu() {

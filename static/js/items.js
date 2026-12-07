@@ -82,158 +82,164 @@ function createItemCheckbox(item, displayIdx) {
   return cb;
 }
 
+// --- Item text: shared pieces ---
+
+// Enter in an item's text field: new item above (cursor at the very start of
+// non-empty text) or below. Shift+Enter copies the item's tags, sans values.
+function handleItemEnter(item, inp, shiftKey) {
+  // On iOS, keyboard only stays open if focus() is in the user-gesture chain.
+  // Create an offscreen input and focus it synchronously to hold the keyboard
+  // alive while addItemAfter/Before does async work.
+  if (mobileQuery.matches) {
+    if (_keyboardHolder) _keyboardHolder.remove();
+    _keyboardHolder = document.createElement("input");
+    _keyboardHolder.style.cssText = "position:fixed;top:-9999px;opacity:0;font-size:16px;";
+    document.body.appendChild(_keyboardHolder);
+    _keyboardHolder.focus();
+  }
+  const copyTags = shiftKey ? item.tags.map(t => ({ id: t.id, value: null })) : null;
+  if (inp.selectionStart === 0 && inp.value !== "") {
+    addItemBefore(item.id, item.depth, copyTags);
+  } else {
+    const val = inp.value.trim();
+    if (val !== item.text) {
+      updateItem(item.id, { text: val });
+    }
+    const { afterId, depth } = newItemSlotBelow(item);
+    addItemAfter(afterId, depth, copyTags);
+  }
+}
+
+// Save an input's pending text edit WITHOUT re-rendering, for key handlers
+// that are about to move focus or re-render themselves (updateItem() would
+// re-render underneath them). Returns true if there was anything to save.
+function saveItemTextQuietly(item, inp) {
+  const val = inp.value.trim();
+  if (val === item.text) return false;
+  item.text = val;
+  api(`/lists/${currentListId}/items/${item.id}`, {
+    method: "PATCH",
+    body: { text: val },
+  }).then(settleMutation, onMutationFailed);
+  return true;
+}
+
 function createItemTextElement(item) {
-  function handleItemEnter(inp, shiftKey) {
-    // On iOS, keyboard only stays open if focus() is in the user-gesture chain.
-    // Create an offscreen input and focus it synchronously to hold the keyboard
-    // alive while addItemAfter/Before does async work.
-    if (mobileQuery.matches) {
-      if (_keyboardHolder) _keyboardHolder.remove();
-      _keyboardHolder = document.createElement("input");
-      _keyboardHolder.style.cssText = "position:fixed;top:-9999px;opacity:0;font-size:16px;";
-      document.body.appendChild(_keyboardHolder);
-      _keyboardHolder.focus();
-    }
-    const copyTags = shiftKey ? item.tags.map(t => ({ id: t.id, value: null })) : null;
-    if (inp.selectionStart === 0 && inp.value !== "") {
-      addItemBefore(item.id, item.depth, copyTags);
+  return mobileQuery.matches ? createMobileItemText(item) : createDesktopItemText(item);
+}
+
+// --- Item text: mobile (a span; tap selects, double-tap swaps in an input) ---
+
+// The tap-to-edit input. 16px font stops iOS zooming the page on focus.
+function buildMobileItemEditor(item) {
+  const inp = document.createElement("input");
+  inp.type = "text";
+  inp.className = "item-text";
+  inp.style.fontSize = "16px";
+  inp.value = item.text;
+  let deleted = false;
+  inp.addEventListener("blur", () => {
+    if (deleted) return;
+    const val = inp.value.trim();
+    if (val !== item.text) {
+      updateItem(item.id, { text: val });
     } else {
-      const val = inp.value.trim();
-      if (val !== item.text) {
-        updateItem(item.id, { text: val });
-      }
-      const { afterId, depth } = newItemSlotBelow(item);
-      addItemAfter(afterId, depth, copyTags);
+      renderItems();
     }
+  });
+  inp.addEventListener("keydown", (ke) => {
+    if (ke.key === "Enter") {
+      ke.preventDefault();
+      handleItemEnter(item, inp, ke.shiftKey);
+    }
+    if ((ke.key === "Backspace" || ke.key === "Delete") && inp.value === "") {
+      ke.preventDefault();
+      deleted = true;
+      deleteItem(item.id);
+    }
+  });
+  return inp;
+}
+
+function createMobileItemText(item) {
+  // A freshly added item opens straight into its editor.
+  if (_autoEditId === item.id) {
+    _autoEditId = null;
+    const inp = buildMobileItemEditor(item);
+    requestAnimationFrame(() => {
+      inp.focus();
+    });
+    return inp;
   }
 
-  if (mobileQuery.matches) {
-    const txt = document.createElement("span");
-    txt.className = "item-text";
-    txt.textContent = item.text;
-    let tapTimer = null;
-    // The tap-to-edit input. 16px font stops iOS zooming the page on focus.
-    function buildMobileEditor() {
-      const inp = document.createElement("input");
-      inp.type = "text";
-      inp.className = "item-text";
-      inp.style.fontSize = "16px";
-      inp.value = item.text;
-      let mobileDeleted = false;
-      inp.addEventListener("blur", () => {
-        if (mobileDeleted) return;
-        const val = inp.value.trim();
-        if (val !== item.text) {
-          updateItem(item.id, { text: val });
-        } else {
-          renderItems();
-        }
-      });
-      inp.addEventListener("keydown", (ke) => {
-        if (ke.key === "Enter") {
-          ke.preventDefault();
-          handleItemEnter(inp, ke.shiftKey);
-        }
-        if ((ke.key === "Backspace" || ke.key === "Delete") && inp.value === "") {
-          ke.preventDefault();
-          mobileDeleted = true;
-          deleteItem(item.id);
-        }
-      });
-      return inp;
-    }
-    function openMobileEditor() {
-      const inp = buildMobileEditor();
+  const txt = document.createElement("span");
+  txt.className = "item-text";
+  txt.textContent = item.text;
+  let tapTimer = null;
+  txt.addEventListener("click", (e) => {
+    e.stopPropagation();
+    // If a swipe gesture just completed, ignore the synthesized click
+    if (_suppressNextClick) { _suppressNextClick = false; return; }
+    const fullMenuOpen = !ctxMenu.classList.contains("hidden") && !ctxMenu.classList.contains("peek");
+    if (fullMenuOpen) hideContextMenu();
+    if (tapTimer) {
+      // Second tap within 300ms: edit.
+      clearTimeout(tapTimer);
+      tapTimer = null;
+      const inp = buildMobileItemEditor(item);
       txt.replaceWith(inp);
       inp.focus();
+      return;
     }
-    txt.addEventListener("click", (e) => {
-      e.stopPropagation();
-      // If a swipe gesture just completed, ignore the synthesized click
-      if (_suppressNextClick) { _suppressNextClick = false; return; }
-      const fullMenuOpen = !ctxMenu.classList.contains("hidden") && !ctxMenu.classList.contains("peek");
-      if (fullMenuOpen) hideContextMenu();
-      if (tapTimer) {
-        clearTimeout(tapTimer);
-        tapTimer = null;
-        openMobileEditor();
-      } else {
-        if (selectedIds.size === 1 && selectedIds.has(item.id)) {
-          selectedIds.clear();
-          lastSelectedId = null;
-          applySelectionStyles();
-          hideContextMenu();
-        } else {
-          selectedIds.clear();
-          selectedIds.add(item.id);
-          lastSelectedId = item.id;
-          applySelectionStyles();
-          showPeek(item.id);
-        }
-        tapTimer = setTimeout(() => { tapTimer = null; }, 300);
-      }
-    });
-    if (_autoEditId === item.id) {
-      _autoEditId = null;
-      const inp = buildMobileEditor();
-      requestAnimationFrame(() => {
-        inp.focus();
-      });
-      return inp;
+    // First tap: toggle this item as the sole selection.
+    if (selectedIds.size === 1 && selectedIds.has(item.id)) {
+      selectedIds.clear();
+      lastSelectedId = null;
+      applySelectionStyles();
+      hideContextMenu();
+    } else {
+      selectedIds.clear();
+      selectedIds.add(item.id);
+      lastSelectedId = item.id;
+      applySelectionStyles();
+      showPeek(item.id);
     }
-    return txt;
-  }
+    tapTimer = setTimeout(() => { tapTimer = null; }, 300);
+  });
+  return txt;
+}
 
-  // Desktop: editable input
+// --- Item text: desktop (always an editable input) ---
+
+function createDesktopItemText(item) {
   const txt = document.createElement("input");
   txt.type = "text";
   txt.value = item.text;
   txt.draggable = false;
   txt.className = "item-text";
-  let deleted = false;
-  let skipBlur = false;
+  // Set once a key handler has already dealt with this input's text (saved
+  // it, or deleted the item), so the blur that follows must not save again.
+  let blurHandled = false;
   txt.addEventListener("blur", () => {
-    if (deleted || skipBlur) return;
+    if (blurHandled) return;
     const val = txt.value.trim();
     if (val !== item.text) {
       updateItem(item.id, { text: val });
     }
   });
   txt.addEventListener("keydown", (e) => {
+    const vertical = e.key === "ArrowUp" || e.key === "ArrowDown";
     if (e.key === "Enter") {
       e.preventDefault();
-      handleItemEnter(txt, e.shiftKey);
-      return;
-    }
-    if ((e.key === "Backspace" || e.key === "Delete") && txt.value === "") {
+      handleItemEnter(item, txt, e.shiftKey);
+    } else if ((e.key === "Backspace" || e.key === "Delete") && txt.value === "") {
       e.preventDefault();
-      deleted = true;
-      const allItems = Array.from(itemsEl.querySelectorAll(".item"));
-      const idx = allItems.findIndex((el) => el.dataset.id === item.id);
-      // Backspace conventionally merges with previous; Delete with next.
-      const focusId = e.key === "Delete"
-        ? (idx >= 0 && idx < allItems.length - 1 ? allItems[idx + 1].dataset.id : null)
-        : (idx > 0 ? allItems[idx - 1].dataset.id : null);
-      deleteItem(item.id);
-      if (focusId) {
-        const el = itemsEl.querySelector(`.item[data-id="${focusId}"] .item-text`);
-        if (el) el.focus();
-      }
-      return;
-    }
-    if (e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
-      // Grow the selection instead of moving the edit cursor. Commit any
-      // pending text edit first (mirrors the focus-move path below).
+      blurHandled = true;
+      deleteEmptyItemFromKeyboard(item, e.key);
+    } else if (e.shiftKey && vertical) {
+      // Grow the selection instead of moving the edit cursor.
       e.preventDefault();
-      const val = txt.value.trim();
-      if (val !== item.text) {
-        skipBlur = true;
-        item.text = val;
-        api(`/lists/${currentListId}/items/${item.id}`, {
-          method: "PATCH",
-          body: { text: val },
-        }).then(settleMutation, onMutationFailed);
-      }
+      if (saveItemTextQuietly(item, txt)) blurHandled = true;
       // Anchor the grow on the item being edited if it isn't already selected.
       if (!selectedIds.has(item.id)) {
         selectedIds.clear();
@@ -241,50 +247,14 @@ function createItemTextElement(item) {
         lastSelectedId = item.id;
       }
       growSelectionByArrow(e.key === "ArrowUp" ? -1 : 1);
-      return;
-    }
-    if (e.key === "ArrowUp" || e.key === "ArrowDown" ||
-        (e.key === "ArrowLeft" && txt.selectionStart === 0 && txt.selectionEnd === 0) ||
-        (e.key === "ArrowRight" && txt.selectionStart === txt.value.length && txt.selectionEnd === txt.value.length)) {
-      const direction = (e.key === "ArrowUp" || e.key === "ArrowLeft") ? -1 : 1;
-      const isVertical = e.key === "ArrowUp" || e.key === "ArrowDown";
-      const cursorAtEnd = e.key === "ArrowUp" || e.key === "ArrowLeft";
-      // For up/down, remember the viewport x to maintain column position
-      const caretX = isVertical ? getCaretPixelX(txt) : null;
+    } else if (vertical || caretLeavesInput(txt, e.key)) {
+      // Capture the caret's x before anything re-renders, so up/down keep
+      // their column in the neighbouring item.
+      const caretX = vertical ? getCaretPixelX(txt) : null;
       e.preventDefault();
-      const val = txt.value.trim();
-      if (val !== item.text) {
-        skipBlur = true;
-        item.text = val;
-        api(`/lists/${currentListId}/items/${item.id}`, {
-          method: "PATCH",
-          body: { text: val },
-        }).then(settleMutation, onMutationFailed);
-      }
-      const visRow = visibleList.findIndex((v) => v.item.id === item.id);
-      const targetRow = visRow + direction;
-      if (targetRow >= 0 && targetRow < visibleList.length) {
-        const targetTop = targetRow * ITEM_HEIGHT;
-        const container = document.getElementById("items-container");
-        _suppressScrollRender = true;
-        if (targetTop < container.scrollTop) container.scrollTop = targetTop;
-        if (targetTop + ITEM_HEIGHT > container.scrollTop + container.clientHeight) {
-          container.scrollTop = targetTop + ITEM_HEIGHT - container.clientHeight;
-        }
-        renderViewport();
-        const targetId = visibleList[targetRow].item.id;
-        const el = itemsEl.querySelector(`.item[data-id="${targetId}"] .item-text`);
-        if (el) {
-          el.focus({ preventScroll: true });
-          if (caretX != null) setCaretFromPixelX(el, caretX);
-          else if (cursorAtEnd) el.setSelectionRange(el.value.length, el.value.length);
-          else el.setSelectionRange(0, 0);
-        }
-        requestAnimationFrame(() => { _suppressScrollRender = false; });
-      }
-      return;
-    }
-    if (e.key === "Tab") {
+      if (saveItemTextQuietly(item, txt)) blurHandled = true;
+      focusNeighbourItemText(item, e.key, caretX);
+    } else if (e.key === "Tab") {
       e.preventDefault();
       if (selectedIds.size > 1 && selectedIds.has(item.id)) {
         changeDepthSelected(e.shiftKey ? -1 : 1, item.id);
@@ -295,6 +265,58 @@ function createItemTextElement(item) {
     }
   });
   return txt;
+}
+
+// Left arrow with the caret at the very start, or Right arrow at the very
+// end (and no text selected): the caret should hop to the neighbouring item.
+function caretLeavesInput(inp, key) {
+  if (key === "ArrowLeft") return inp.selectionStart === 0 && inp.selectionEnd === 0;
+  if (key === "ArrowRight") return inp.selectionStart === inp.value.length && inp.selectionEnd === inp.value.length;
+  return false;
+}
+
+// Backspace/Delete on an empty item removes it and moves the cursor on:
+// Backspace conventionally merges with previous; Delete with next.
+function deleteEmptyItemFromKeyboard(item, key) {
+  const rows = Array.from(itemsEl.querySelectorAll(".item"));
+  const idx = rows.findIndex((el) => el.dataset.id === item.id);
+  const focusId = key === "Delete"
+    ? (idx >= 0 && idx < rows.length - 1 ? rows[idx + 1].dataset.id : null)
+    : (idx > 0 ? rows[idx - 1].dataset.id : null);
+  deleteItem(item.id);
+  if (focusId) {
+    const el = itemsEl.querySelector(`.item[data-id="${focusId}"] .item-text`);
+    if (el) el.focus();
+  }
+}
+
+// Move the text cursor from `item` to the visible row above (ArrowUp /
+// ArrowLeft) or below (ArrowDown / ArrowRight), scrolling it into view.
+// caretX (viewport px) keeps the column for vertical moves; otherwise the
+// caret lands at the end when moving backwards and the start when forwards.
+function focusNeighbourItemText(item, key, caretX) {
+  const backwards = key === "ArrowUp" || key === "ArrowLeft";
+  const visRow = visibleList.findIndex((v) => v.item.id === item.id);
+  const targetRow = visRow + (backwards ? -1 : 1);
+  if (targetRow < 0 || targetRow >= visibleList.length) return;
+
+  const targetTop = targetRow * ITEM_HEIGHT;
+  const container = document.getElementById("items-container");
+  _suppressScrollRender = true;
+  if (targetTop < container.scrollTop) container.scrollTop = targetTop;
+  if (targetTop + ITEM_HEIGHT > container.scrollTop + container.clientHeight) {
+    container.scrollTop = targetTop + ITEM_HEIGHT - container.clientHeight;
+  }
+  renderViewport();
+  const targetId = visibleList[targetRow].item.id;
+  const el = itemsEl.querySelector(`.item[data-id="${targetId}"] .item-text`);
+  if (el) {
+    el.focus({ preventScroll: true });
+    if (caretX != null) setCaretFromPixelX(el, caretX);
+    else if (backwards) el.setSelectionRange(el.value.length, el.value.length);
+    else el.setSelectionRange(0, 0);
+  }
+  requestAnimationFrame(() => { _suppressScrollRender = false; });
 }
 
 function buildTagBubbleElement(tagDef, value, options = {}) {

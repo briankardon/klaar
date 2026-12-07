@@ -73,8 +73,11 @@ document.addEventListener("keydown", (e) => {
 
   // Shift+Up / Shift+Down — grow the selection (desktop). The first press
   // while editing is caught by the input's own keydown (which blurs); these
-  // subsequent presses arrive here with no item-text focused.
+  // subsequent presses arrive here with no item-text focused. That first
+  // press also bubbles up to here, by which time the input has blurred — the
+  // defaultPrevented check stops it growing the selection a second time.
   if (e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown")
+      && !e.defaultPrevented
       && !mobileQuery.matches
       && !document.activeElement?.classList?.contains("item-text")) {
     e.preventDefault();
