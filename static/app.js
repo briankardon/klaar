@@ -1,5 +1,5 @@
 /* Klaar – front-end logic */
-const KLAAR_VERSION = "0.20.1";
+const KLAAR_VERSION = "0.21.0";
 console.log(`Klaar v${KLAAR_VERSION}`);
 
 // On-screen debug log (mobile only — long-press title to toggle)
@@ -1242,7 +1242,8 @@ function createItemTextElement(item) {
       if (val !== item.text) {
         updateItem(item.id, { text: val });
       }
-      addItemAfter(item.id, item.depth, copyTags);
+      const { afterId, depth } = newItemSlotBelow(item);
+      addItemAfter(afterId, depth, copyTags);
     }
   }
 
@@ -1865,6 +1866,22 @@ function updateCollapseBar(maxDepth) {
 // Data mutations (optimistic update + background server sync)
 // -------------------------------------------------------------------
 
+// Where "new item below this one" should land (Enter, Add below):
+//  - leaf: next sibling, directly underneath;
+//  - expanded parent: its first child, so the new row still appears directly
+//    underneath without adopting the existing children;
+//  - collapsed parent: next sibling, after the hidden subtree (a new first
+//    child would be created out of sight).
+function newItemSlotBelow(item) {
+  const idx = currentItems.findIndex((it) => it.id === item.id);
+  if (idx === -1 || !hasChildren(idx)) return { afterId: item.id, depth: item.depth };
+  if (collapsedIds.has(item.id)) {
+    const [, end] = getChildRange(idx);
+    return { afterId: currentItems[end - 1].id, depth: item.depth };
+  }
+  return { afterId: item.id, depth: Math.min(MAX_DEPTH, item.depth + 1) };
+}
+
 async function addItemAfter(afterId, depth, tags) {
   const body = { text: "", depth };
   if (afterId) body.after_id = afterId;
@@ -1941,7 +1958,8 @@ function addItemAfterSelected(copyTags) {
   const item = currentItems.find((it) => it.id === id);
   if (!item) return false;
   const tags = copyTags ? item.tags.map((t) => ({ id: t.id, value: null })) : null;
-  addItemByGesture(item.id, item.depth, tags);
+  const { afterId, depth } = newItemSlotBelow(item);
+  addItemByGesture(afterId, depth, tags);
   return true;
 }
 
@@ -4893,7 +4911,10 @@ document.getElementById("ctx-add-below").addEventListener("click", () => {
   const itemId = ctxItemId;
   const item = currentItems.find((it) => it.id === itemId);
   hideContextMenu();
-  if (item) addItemAfter(itemId, item.depth);
+  if (item) {
+    const { afterId, depth } = newItemSlotBelow(item);
+    addItemAfter(afterId, depth);
+  }
 });
 
 // -------------------------------------------------------------------
