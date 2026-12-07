@@ -963,6 +963,51 @@ def _authorize_list_write(list_id: str):
     return data, snap, None
 
 
+def _fail(status: int, message: str):
+    """Abort the request with a JSON error body."""
+    resp = jsonify({"error": message})
+    resp.status_code = status
+    abort(resp)
+
+
+_LIST_CHECKS = {"access": _can_access, "edit": _can_write, "owner": _is_owner}
+
+
+def _list_for_user(list_id: str, need: str) -> tuple[dict, dict]:
+    """Load a list for a session-authenticated (@_require_auth) handler and
+    check the caller's rights: 'access' (any share level), 'edit', or 'owner'.
+    Returns (data, user); aborts with 404/403 otherwise. A list the caller
+    can't even see is reported as missing rather than forbidden."""
+    data = _load_list(list_id)
+    if data is None:
+        _fail(404, "list not found")
+    user = _current_user()
+    if not _LIST_CHECKS[need](data, user):
+        if need == "access":
+            _fail(404, "list not found")
+        _fail(403, "forbidden")
+    return data, user
+
+
+def _authorize_item_update(list_id: str) -> tuple[dict, dict, str]:
+    """For the item-update endpoints, which 'check'-level collaborators may
+    use to tick items. Accepts a list API token (full edit) or a session.
+    Returns (data, snapshot, permission) where permission is 'edit' or
+    'check'; aborts otherwise."""
+    data, snap = _load_and_snapshot(list_id)
+    if data is None:
+        _fail(404, "list not found")
+    if _check_list_token(data):
+        return data, snap, "edit"
+    user = _current_user()
+    if not user:
+        _fail(401, "unauthorized")
+    perm = _get_permission(data, user)
+    if perm not in ("edit", "check"):
+        _fail(403, "forbidden")
+    return data, snap, perm
+
+
 def _list_for_response(data: dict) -> dict:
     """Strip the api_token (and timestamps) before returning list data to a
     client — the token is fetched via its own owner-only endpoint."""
@@ -1684,12 +1729,7 @@ def get_list_version(list_id: str):
 @app.patch("/api/lists/<list_id>")
 @_require_auth
 def update_list(list_id: str):
-    data = _load_list(list_id)
-    if data is None:
-        return jsonify({"error": "not found"}), 404
-    user = _current_user()
-    if not _can_write(data, user):
-        return jsonify({"error": "forbidden"}), 403
+    data, user = _list_for_user(list_id, "edit")
     body = _body()
     if "name" in body:
         data["name"] = _str(body, "name", max_len=200).strip() or data["name"]
@@ -1711,12 +1751,7 @@ def update_list(list_id: str):
 @app.get("/api/lists/<list_id>/sharing")
 @_require_auth
 def get_list_sharing(list_id: str):
-    data = _load_list(list_id)
-    if data is None:
-        return jsonify({"error": "not found"}), 404
-    user = _current_user()
-    if not _can_access(data, user):
-        return jsonify({"error": "not found"}), 404
+    data, user = _list_for_user(list_id, "access")
     users = _load_users()
     by_id = {u["id"]: u for u in users}
     owner = by_id.get(data.get("owner"))
@@ -1806,19 +1841,7 @@ def add_item(list_id: str):
 
 @app.patch("/api/lists/<list_id>/items/<item_id>")
 def update_item(list_id: str, item_id: str):
-    data, snap = _load_and_snapshot(list_id)
-    if data is None:
-        return jsonify({"error": "list not found"}), 404
-    token_ok = _check_list_token(data)
-    if token_ok:
-        perm = "edit"
-    else:
-        user = _current_user()
-        if not user:
-            return jsonify({"error": "unauthorized"}), 401
-        perm = _get_permission(data, user)
-        if perm == "none" or perm == "view":
-            return jsonify({"error": "forbidden"}), 403
+    data, snap, perm = _authorize_item_update(list_id)
     item = _find_item(data["items"], item_id)
     if item is None:
         return jsonify({"error": "item not found"}), 404
@@ -1834,19 +1857,7 @@ def update_item(list_id: str, item_id: str):
 
 @app.patch("/api/lists/<list_id>/items")
 def bulk_update_items(list_id: str):
-    data, snap = _load_and_snapshot(list_id)
-    if data is None:
-        return jsonify({"error": "list not found"}), 404
-    token_ok = _check_list_token(data)
-    if token_ok:
-        perm = "edit"
-    else:
-        user = _current_user()
-        if not user:
-            return jsonify({"error": "unauthorized"}), 401
-        perm = _get_permission(data, user)
-        if perm == "none" or perm == "view":
-            return jsonify({"error": "forbidden"}), 403
+    data, snap, perm = _authorize_item_update(list_id)
     body = _body()
     updates = _dict_list(body, "updates")
     applied = 0
@@ -1973,12 +1984,8 @@ def reorder_items(list_id: str):
 @app.post("/api/lists/<list_id>/tags")
 @_require_auth
 def create_tag(list_id: str):
-    data, snap = _load_and_snapshot(list_id)
-    if data is None:
-        return jsonify({"error": "list not found"}), 404
-    user = _current_user()
-    if not _can_write(data, user):
-        return jsonify({"error": "forbidden"}), 403
+    data, user = _list_for_user(list_id, "edit")
+    snap = _snapshot(data)
     body = _body()
     name = _str(body, "name", max_len=100).strip()
     if not name:
@@ -1996,12 +2003,8 @@ def create_tag(list_id: str):
 @app.patch("/api/lists/<list_id>/tags/<tag_id>")
 @_require_auth
 def update_tag(list_id: str, tag_id: str):
-    data, snap = _load_and_snapshot(list_id)
-    if data is None:
-        return jsonify({"error": "list not found"}), 404
-    user = _current_user()
-    if not _can_write(data, user):
-        return jsonify({"error": "forbidden"}), 403
+    data, user = _list_for_user(list_id, "edit")
+    snap = _snapshot(data)
     tag = next((t for t in data["tags"] if t["id"] == tag_id), None)
     if tag is None:
         return jsonify({"error": "tag not found"}), 404
@@ -2017,12 +2020,8 @@ def update_tag(list_id: str, tag_id: str):
 @app.post("/api/lists/<list_id>/tags/reorder")
 @_require_auth
 def reorder_tags(list_id: str):
-    data, snap = _load_and_snapshot(list_id)
-    if data is None:
-        return jsonify({"error": "list not found"}), 404
-    user = _current_user()
-    if not _can_write(data, user):
-        return jsonify({"error": "forbidden"}), 403
+    data, user = _list_for_user(list_id, "edit")
+    snap = _snapshot(data)
     body = _body()
     order = list(dict.fromkeys(_id_list(body, "order")))
     by_id = {t["id"]: t for t in data["tags"]}
@@ -2038,12 +2037,8 @@ def reorder_tags(list_id: str):
 @app.delete("/api/lists/<list_id>/tags/<tag_id>")
 @_require_auth
 def delete_tag(list_id: str, tag_id: str):
-    data, snap = _load_and_snapshot(list_id)
-    if data is None:
-        return jsonify({"error": "list not found"}), 404
-    user = _current_user()
-    if not _can_write(data, user):
-        return jsonify({"error": "forbidden"}), 403
+    data, user = _list_for_user(list_id, "edit")
+    snap = _snapshot(data)
     data["tags"] = [t for t in data["tags"] if t["id"] != tag_id]
     for item in data["items"]:
         item["tags"] = [t for t in item["tags"] if t.get("id") != tag_id]
@@ -2061,12 +2056,7 @@ def undo(list_id: str):
     stack = _undo_stacks.get(list_id)
     if not stack:
         return jsonify({"error": "nothing to undo"}), 400
-    data = _load_list(list_id)
-    if data is None:
-        return jsonify({"error": "list not found"}), 404
-    user = _current_user()
-    if not _can_write(data, user):
-        return jsonify({"error": "forbidden"}), 403
+    data, user = _list_for_user(list_id, "edit")
     _redo_stacks[list_id].append(_snapshot(data))
     prev = stack.pop()
     data["items"] = prev["items"]
@@ -2081,12 +2071,7 @@ def redo(list_id: str):
     stack = _redo_stacks.get(list_id)
     if not stack:
         return jsonify({"error": "nothing to redo"}), 400
-    data = _load_list(list_id)
-    if data is None:
-        return jsonify({"error": "list not found"}), 404
-    user = _current_user()
-    if not _can_write(data, user):
-        return jsonify({"error": "forbidden"}), 403
+    data, user = _list_for_user(list_id, "edit")
     _undo_stacks[list_id].append(_snapshot(data))
     nxt = stack.pop()
     data["items"] = nxt["items"]
@@ -2632,12 +2617,7 @@ def _api_token_info(data: dict) -> dict:
 @_require_auth
 def get_list_api_token(list_id: str):
     """Owner-only: fetch the current API token for a list (or null)."""
-    data = _load_list(list_id)
-    if data is None:
-        return jsonify({"error": "not found"}), 404
-    user = _current_user()
-    if not _is_owner(data, user):
-        return jsonify({"error": "forbidden"}), 403
+    data, user = _list_for_user(list_id, "owner")
     return jsonify(_api_token_info(data))
 
 
@@ -2645,12 +2625,7 @@ def get_list_api_token(list_id: str):
 @_require_auth
 def create_list_api_token(list_id: str):
     """Owner-only: create or rotate the API token for a list."""
-    data = _load_list(list_id)
-    if data is None:
-        return jsonify({"error": "not found"}), 404
-    user = _current_user()
-    if not _is_owner(data, user):
-        return jsonify({"error": "forbidden"}), 403
+    data, user = _list_for_user(list_id, "owner")
     data["api_token"] = secrets.token_urlsafe(32)
     data["api_token_created_at"] = _now()
     data["api_token_last_used_at"] = None
@@ -2662,12 +2637,7 @@ def create_list_api_token(list_id: str):
 @_require_auth
 def revoke_list_api_token(list_id: str):
     """Owner-only: clear the API token for a list."""
-    data = _load_list(list_id)
-    if data is None:
-        return jsonify({"error": "not found"}), 404
-    user = _current_user()
-    if not _is_owner(data, user):
-        return jsonify({"error": "forbidden"}), 403
+    data, user = _list_for_user(list_id, "owner")
     data["api_token"] = None
     data["api_token_created_at"] = None
     data["api_token_last_used_at"] = None
